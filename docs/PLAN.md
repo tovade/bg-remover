@@ -13,6 +13,7 @@ clean transparent PNGs (and later SVGs) with crisp edges, no colour fringing, an
 | App stack | **Tauri 2 + React + TypeScript**, Rust backend | Small installer, low RAM, native inference (see [TECH_STACK.md](TECH_STACK.md)) |
 | Inference | **ONNX Runtime via `ort` 2.0.0-rc.15**: DirectML (GPU) → CPU fallback | Any DX12 GPU (NVIDIA/AMD/Intel), no CUDA install needed by users |
 | Model budget | **≤ 15 M parameters** (encoder + decoder + refiner together) | Quality headroom, while staying light enough to run alongside other apps |
+| Background-coloured logo parts | **Opaque**: white text on a red badge, on white, stays white text | It's part of the logo's design. Only the background *around* the logo and genuine holes (inside of letters, rings) become transparent |
 
 ## Why logos need their own model
 
@@ -35,23 +36,34 @@ The good news: logos are easy to **synthesise**, so ground truth comes free and 
 - [x] `ml/pyproject.toml` (PyTorch cu130, Python 3.13 pinned for the venv)
 - [x] Choose the app stack: Tauri 2 + React + TS
 - [x] Scaffold `app/`. The Rust engine loads an ONNX model with DirectML and falls back to CPU (tested with a dummy model)
-- [ ] Install `uv`, run `uv sync` in `ml/`, check `torch.cuda.is_available()` on the 5070
+- [x] Install `uv`, run `uv sync` in `ml/`: PyTorch 2.14.1 + CUDA 13.0 on the RTX 5070 (sm_120, bf16 supported)
 
-**Done when:** a training env runs on the GPU.
+**Done when:** a training env runs on the GPU. ✅ Phase 0 complete (2026-12-06).
 
-## Phase 1: Evaluation set + classical baseline
+## Phase 1: Evaluation set + classical baseline (in progress)
 
 Build the measuring stick before the model.
 
-- **Real eval set:** 150–300 real-world logo images (screenshots, JPEGs, scans, photos of signage) with
-  hand-checked alpha mattes. Split by difficulty: flat bg / gradient bg / textured or photo bg / low contrast.
-- **Metrics:** SAD, MSE, gradient error, connectivity (standard matting metrics), IoU at α>0.5,
-  boundary F-score, and a "hole accuracy" check on enclosed regions.
-- **Classical baseline:** estimate the background colour from the image border → Lab-space colour distance →
-  soft alpha + colour unmixing. This already handles maybe 50–70% of real logos (flat backgrounds).
-- `ml/scripts/evaluate.py` runs any method (baseline, PyTorch checkpoint or ONNX) on the eval set and writes a report.
+- [x] **Metrics** (`metrics.py`): MAE, MSE, gradient error, IoU at α ≥ 0.5, boundary F-score (2 px),
+  **hole accuracy** (enclosed regions: inside of letters, rings) and **edge composite error**
+  (colour fringing). The standard "connectivity" metric is left out: it assumes one connected
+  object, and logos are many separate parts.
+- [x] **Classical baseline** (`baseline.py`): border-fitted background model (flat or quadratic
+  gradient) → CIELAB distance → colour un-mixing against the nearest logo colour, or black/white
+  for shadows/glows.
+- [x] **Evaluation harness**: `scripts/evaluate.py --method <name> --set <dir>` prints per-category
+  scores and writes report.md/json, plus an `overview.png` contact sheet with `--save-preds`.
+- [x] **Synthetic smoke set** (`synth.py`, `scripts/make_smoke_evalset.py`): 150 procedural logos with
+  exact ground truth across 5 categories (flat, gradient, textured, low_contrast, bg_inside).
+- [x] Baseline scores recorded in [RESULTS.md](RESULTS.md): smoke MAE 21.2, IoU 0.897. Near-perfect on
+  flat/gradient, fails on textured (MAE 62) and `bg_inside`.
+- [ ] **Real eval set**: 150–300 real-world logo images with hand-checked mattes. Needs collecting by
+  hand. `scripts/prelabel.py` makes baseline drafts to correct (workflow in `ml/data/README.md`).
+- [x] Decide the `bg_inside` target: logo parts in the background colour stay **opaque** (decided
+  2026-12-06). The smoke set already labels them that way. Label real `bg_inside` logos the same way.
 
-**Done when:** one command evaluates a method and prints per-category scores. The baseline score is recorded.
+**Done when:** one command evaluates a method and prints per-category scores (✅), and the baseline
+score is recorded on the real set (pending the real set).
 
 ## Phase 2: Synthetic data pipeline
 
@@ -68,16 +80,50 @@ textures, photos, and the hard cases: bg colour close to fg colour, bg colour us
 **Degradations (applied after compositing):** JPEG at quality 30–95, chroma subsampling, down/up-scaling,
 blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the logo.
 
-**Done when:** a `Dataset` produces unlimited varied samples, and a preview script shows a grid of them.
+**Done when:** a `Dataset` produces unlimited varied samples, and a preview script shows a grid of them. ✅
+
+**Status (2026-12-06): done.**
+- [x] `LogoMattingDataset` (`dataset.py`): unlimited on-the-fly samples at 512². 60% real logos, 40% procedural.
+  Category weights: flat 30%, textured 25%, bg_inside 18%, gradient 15%, low_contrast 12%.
+- [x] Real foregrounds: **1,000** public-domain transparent logos from Wikimedia Commons
+  (`scripts/fetch_wikimedia_logos.py`). Stable split by file name: 860 train / 140 held out.
+- [x] **Photo backgrounds**: 400 CC0/public-domain photos from Wikimedia Commons
+  (`scripts/fetch_wikimedia_photos.py`), used for half of the "textured" backgrounds. Split like the
+  logos: 343 train / 57 held out.
+- [x] **Fonts**: 391 Google Fonts files (271 families, regular + bold) for procedural wordmarks
+  (`scripts/fetch_google_fonts.py`).
+- [x] Augmentation: scale, position, small rotation, partial out-of-frame, recolouring (one-colour
+  versions, palette shifts), JPEG 35–95 with 4:2:0 chroma subsampling, resampling, noise, blur.
+- [x] `bg_inside` for real logos: background = a colour that appears in part of the logo; it stays
+  opaque in the ground truth (per the decision above).
+- [x] Throughput: 77 samples/s with 8 DataLoader workers (≥ the GPU's ~40–60 samples/s).
+- [x] `scripts/preview_data.py`: grid + speed measurement.
+- [x] **Held-out real-logo eval set** (`scripts/make_composite_evalset.py` → `data/eval/real_composite`):
+  700 items from the 140 held-out logos on held-out photos/backgrounds, exact ground truth.
+  Baseline: MAE 57.5, IoU 0.768 (see RESULTS.md). **This is the set that decides model comparisons.**
+- [ ] Later, if a bigger model needs it: more logos (the fetcher resumes, `--count 3000`) and photos.
 
 ## Phase 3: Model + training
 
 - **Parameter budget: ≤ 15 M total.** At that size: ~60 MB FP32 / ~30 MB FP16 / ~15 MB INT8 on disk;
   roughly 20–50 ms per 1024² logo on the RTX 5070 and ~0.6–1.5 s on a laptop CPU (estimates, measured in Phase 4).
 - **Architecture v1:** U-Net with a pretrained `timm` encoder. Candidates within budget:
-  - MobileNetV3-Large U-Net (~6 M): fast baseline, leaves ~9 M for a refiner
-  - EfficientNet-B2/B3 U-Net (~10–13 M): stronger features for textured/photo backgrounds
-  - ConvNeXt-Nano/Atto-based U-Net: compare if the above struggle on thin strokes
+  - MobileNetV3-Large U-Net (6.7 M): fast baseline, leaves ~8 M for a refiner
+  - EfficientNet-B2 / B3 U-Net (9.5 M / 12.6 M): stronger features for textured/photo backgrounds
+  - ConvNeXt-Atto U-Net (5.8 M): compare if the above struggle on thin strokes
+    (ConvNeXt-Nano is 18.6 M: over budget)
+
+  Measured on the RTX 5070 Laptop (smp U-Net, 4 output channels, random init, bf16 AMP, channels_last):
+
+  | Model | Params | Train step, batch 8 × 512² | Peak VRAM | Inference 1024² |
+  |---|---|---|---|---|
+  | MobileNetV3-L U-Net | 6.7 M | 130 ms | 2.0 GB | 20 ms |
+  | ConvNeXt-Atto U-Net | 5.8 M | 131 ms | 1.8 GB | 25 ms |
+  | EfficientNet-B2 U-Net | 9.5 M | 197 ms | 3.7 GB | 27 ms |
+  | EfficientNet-B3 U-Net | 12.6 M | 220 ms | 4.5 GB | 30 ms |
+
+  All candidates fit batch 8 at 512² with room to spare. At ~200 ms/step, 50k steps is about 3 hours
+  (plus data loading, which may be the real bottleneck).
   Outputs: **α (1 ch)** + **foreground colour (3 ch)**, for decontaminated edges.
   Add a parameter-count assertion in the model factory so no config silently goes over budget.
 - **Refinement (v2, if edges need it):** two-stage. Coarse prediction at 512² → a light refiner at full res
