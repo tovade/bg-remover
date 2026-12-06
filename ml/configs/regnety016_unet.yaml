@@ -1,0 +1,8 @@
+# ~15 M candidate: the shipping budget. Compare with regnety032_unet (same family, ~25 M).
+model:
+  encoder: tu-regnety_016          # ImageNet weights: timm/regnety_016.tv2_in1k (BSD-3-Clause)
+  decoder_channels: [256, 128, 64, 32, 16]
+  max_params_m: 15
+train:
+  steps: 40000
+  batch_size: 8

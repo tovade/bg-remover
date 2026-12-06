@@ -2,6 +2,7 @@
 
     uv run python scripts/evaluate.py --method baseline --set data/eval/smoke
     uv run python scripts/evaluate.py --method baseline --set data/eval/smoke --save-preds
+    uv run python scripts/evaluate.py --method runs/train/<run> --set data/eval/real_composite
 
 Writes report.md, report.json (and predicted RGBA PNGs with --save-preds) to
 runs/eval/<method>__<set>__<timestamp>/.
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from collections import defaultdict
 from datetime import datetime
@@ -21,7 +23,7 @@ import numpy as np
 
 from logo_matting import io
 from logo_matting.evalset import load_manifest
-from logo_matting.methods import get_method
+from logo_matting.methods import get_method, method_label
 from logo_matting.metrics import evaluate
 
 # (key, header, format, higher is better)
@@ -108,11 +110,13 @@ def main() -> None:
     ap.add_argument("--save-preds", action="store_true",
                     help="save predicted cut-outs as RGBA PNGs, plus an overview.png contact sheet")
     args = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")  # the tables use ↓ ↑: Windows consoles default to cp1252
 
     method = get_method(args.method)
     items = load_manifest(args.eval_set)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    run_dir = args.out / f"{args.method}__{args.eval_set.name}__{stamp}"
+    label = method_label(args.method)
+    run_dir = args.out / f"{label}__{args.eval_set.name}__{stamp}"
     (run_dir / "preds").mkdir(parents=True, exist_ok=True) if args.save_preds else run_dir.mkdir(parents=True)
 
     rows, skipped = [], []
@@ -145,7 +149,7 @@ def main() -> None:
     summary["all"] = summarise(rows)
 
     md = table(summary)
-    header = f"# {args.method} on {args.eval_set.name}\n\n{len(rows)} items · {stamp}\n\n"
+    header = f"# {label} on {args.eval_set.name}\n\n{len(rows)} items · {stamp}\n\n"
     worst = sorted(rows, key=lambda r: r["mae"], reverse=True)[:10]
     worst_md = "\n".join(f"- `{r['id']}` MAE {r['mae']:.1f}, IoU {r['iou']:.3f}" for r in worst)
     (run_dir / "report.md").write_text(header + md + "\n\n## Worst 10 by MAE\n\n" + worst_md + "\n", encoding="utf-8")

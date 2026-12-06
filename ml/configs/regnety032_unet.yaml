@@ -1,0 +1,9 @@
+# ~25 M comparison model: same family, decoder, data and schedule as regnety016_unet.
+# Over the 15 M shipping budget on purpose: it measures what extra capacity buys.
+model:
+  encoder: tu-regnety_032          # ImageNet weights: timm/regnety_032.ra_in1k (Apache-2.0)
+  decoder_channels: [256, 128, 64, 32, 16]
+  max_params_m: 25
+train:
+  steps: 40000
+  batch_size: 8
