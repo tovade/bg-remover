@@ -1,0 +1,12 @@
+# The 15 M model again, on the expanded data (~3,000 logos, ~2,000 photos, enclosed-only bg_inside).
+# Against regnety016_unet it shows what the data alone buys; against the 35/45 M run, what size buys.
+model:
+  encoder: tu-regnety_016
+  decoder_channels: [256, 128, 64, 32, 16]
+  max_params_m: 15
+train:
+  steps: 40000
+  batch_size: 8
+data:
+  logo_dirs: [data/sources/wikimedia_pd_textlogo_3k]
+  bg_dirs: [data/sources/wikimedia_cc0_photos_2k]

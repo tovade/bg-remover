@@ -123,3 +123,46 @@ def test_dataset_without_real_logos_is_procedural():
     ds = LogoMattingDataset([], size=96, length=4, deterministic=True)
     assert ds.real_ratio == 0
     assert ds.sample(0).meta["source"] == "procedural"
+
+
+def test_unenclosed_bg_coloured_part_becomes_transparent():
+    # Red square next to a white square, on white: the white square touches the open background,
+    # so nothing in the image shows it exists.
+    fg = np.zeros((40, 80, 3), np.float32)
+    fg[:, :40], fg[:, 40:] = np.array(RED) / 255, np.array(WHITE) / 255
+    alpha = np.zeros((60, 100), np.float32)
+    canvas_fg = np.zeros((60, 100, 3), np.float32)
+    alpha[10:50, 10:90], canvas_fg[10:50, 10:90] = 1.0, fg
+    settled, enclosed = synth.settle_bg_coloured(canvas_fg, alpha, np.array(WHITE, np.float32) / 255)
+    assert enclosed == 0
+    assert settled[10:50, 50:90].max() == 0  # white square dropped
+    assert settled[10:50, 10:50].min() == 1  # red square kept
+
+
+def test_enclosed_bg_coloured_part_stays_opaque(logo_dir):
+    fg, alpha = synth.load_logo(next(logo_dir.glob("*.png")))  # white bar inside a red disc
+    settled, enclosed = synth.settle_bg_coloured(fg, alpha, np.array(WHITE, np.float32) / 255)
+    assert enclosed > 0
+    np.testing.assert_array_equal(settled, alpha)
+
+
+def test_side_by_side_two_colour_logo_falls_back_from_bg_inside():
+    # Two colours, but neither encloses the other: no valid bg_inside background exists.
+    fg = np.zeros((50, 100, 3), np.float32)
+    fg[:, :50], fg[:, 50:] = np.array(RED) / 255, np.array(WHITE) / 255
+    alpha = np.ones((50, 100), np.float32)
+    s = synth.make_real_sample(np.random.default_rng(0), "bg_inside", fg, alpha, (200, 120))
+    assert s.meta["category"] == "flat"
+
+
+def test_procedural_bg_inside_keeps_only_enclosed_text():
+    for seed in range(6):
+        s = synth.make_sample(np.random.default_rng(seed), "bg_inside", size=(256, 256))
+        if s.meta["category"] != "bg_inside":
+            continue
+        bg = s.image[0, 0].astype(np.float32) / 255
+        same = np.abs(s.image / 255 - bg).max(-1) < 0.03
+        # Opaque background-coloured pixels exist (the text), and none of them touch the border
+        assert (same & (s.alpha > 0.99)).any()
+        border = np.concatenate([s.alpha[0], s.alpha[-1], s.alpha[:, 0], s.alpha[:, -1]])
+        assert border.max() < 0.5

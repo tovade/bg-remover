@@ -83,6 +83,64 @@ uv run python scripts/evaluate.py --method baseline --set data/eval/real_composi
 Real photos behind logos are where the baseline collapses (textured MAE 212). On procedural
 textures alone it was 104 (earlier 140-item version of this set, 14 logos, no photos).
 
+### `regnety016_unet` (14.5 M), 2026-12-07
+
+40k steps, batch 8 × 512², 860 training logos, 343 photos, ~2.6 h on the RTX 5070 Laptop. Commit 45f90ea.
+`ms` is PyTorch bf16 on the GPU, not the app's ONNX path.
+
+| category | n | MAE↓ | MSE↓ | Grad↓ | IoU↑ | BoundF↑ | Holes↑ | EdgeComp↓ | ms |
+|---|---|---|---|---|---|---|---|---|---|
+| flat | 202 | 2.7 | 1.3 | 0.05 | 0.972 | 0.985 | 0.935 | 6.6 | 34 |
+| gradient | 140 | 2.5 | 1.2 | 0.04 | 0.961 | 0.982 | 0.911 | 7.0 | 30 |
+| textured | 140 | 4.1 | 2.1 | 0.10 | 0.935 | 0.950 | 0.960 | 8.5 | 28 |
+| low_contrast | 140 | 5.0 | 2.6 | 0.09 | 0.920 | 0.967 | 0.926 | 8.8 | 29 |
+| bg_inside | 78 | 29.1 | 26.8 | 0.71 | 0.761 | 0.742 | 0.900 | 23.3 | 31 |
+| **all** | 700 | 6.3 | 4.5 | 0.14 | 0.929 | 0.947 | 0.930 | 9.4 | 31 |
+
+9× lower MAE than the baseline overall, 50× on photo backgrounds. Beats it on every category and metric.
+Training-time validation: generated images from training logos MAE 2.0 vs held-out logos 2.7 (gap +0.7 by
+the end, from −0.8 at 10k steps): it is starting to fit its 860 logos.
+
+What the worst items show (contact sheet `runs/eval/regnety016_unet__real_composite__*/overview.png`):
+- **Many bg_inside "errors" can't be solved from pixels.** When the background-coloured part of the logo is
+  not enclosed by other logo parts (e.g. blue letters on the same blue, cut off at the image border), the
+  pixels are identical to background. The ground truth calls them opaque; nothing in the image says so.
+  The eval set (and the training data) should only use bg_inside when those parts are enclosed.
+- **Knock-out logos conflict with the "keep opaque" rule.** A logo whose white parts are really transparent
+  holes (RIAA, mpb) looks exactly like white parts on a white background. The model fills them in, which
+  is the product decision, but the ground truth says transparent and scores it as an error (MAE 114).
+  The training data has the same contradiction.
+- Busy real photos are still the hardest real errors: parts of the logo get lost in the photo.
+
+## Held-out real logos, v2 (781 items): the comparison set from 2026-12-07 on
+
+Same logos, photos and seed as v1, with the first finding above fixed (`synth.settle_bg_coloured`):
+on solid backgrounds, a background-coloured logo part counts as logo only when the rest of the logo
+encloses it. Parts that run into the open background become transparent. Only about a quarter of logos have an
+enclosed colour, so bg_inside gets up to two extra images per qualifying logo: 118 images from 42 logos (v1:
+78 from 78, many unsolvable). The training data uses the same rule from now on (the 15 M and 25 M runs
+started before the change). The knock-out finding is not fixed yet.
+
+```powershell
+uv run python scripts/make_composite_evalset.py      # → data/eval/real_composite_v2
+uv run python scripts/evaluate.py --method baseline --set data/eval/real_composite_v2 --save-preds
+```
+
+### Classical baseline
+
+| category | n | MAE↓ | MSE↓ | Grad↓ | IoU↑ | BoundF↑ | Holes↑ | EdgeComp↓ |
+|---|---|---|---|---|---|---|---|---|
+| flat | 243 | 7.9 | 4.6 | 0.13 | 0.940 | 0.979 | 0.874 | 11.8 |
+| gradient | 140 | 7.8 | 4.3 | 0.12 | 0.931 | 0.954 | 0.846 | 12.2 |
+| textured | 140 | 212.1 | 174.0 | 2.42 | 0.449 | 0.424 | 0.689 | 25.7 |
+| low_contrast | 140 | 30.9 | 25.0 | 0.56 | 0.736 | 0.740 | 0.872 | 22.2 |
+| bg_inside | 118 | 36.6 | 32.1 | 0.95 | 0.798 | 0.691 | 0.922 | 15.1 |
+| **all** | 781 | 52.9 | 42.7 | 0.74 | 0.793 | 0.789 | 0.839 | 16.7 |
+
+### 15 M vs 25 M
+
+To be filled in when the 25 M run finishes (both scored on this set).
+
 ## Real eval set (hand-labelled)
 
 Not collected yet. 60 L3D logos are downloaded to `ml/data/sources/l3d_sample/` as a start.

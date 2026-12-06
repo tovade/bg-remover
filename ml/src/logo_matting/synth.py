@@ -322,6 +322,10 @@ def make_sample(
         raise ValueError(f"unknown category {category!r}")
 
     fg, alpha = render_logo(rng, w, h, colours, knockout=knockout, fonts=fonts)
+    if category in ("flat", "low_contrast", "bg_inside"):  # solid backgrounds
+        alpha, enclosed = settle_bg_coloured(fg, alpha, bg[0, 0])
+        if category == "bg_inside" and enclosed < 16:
+            category = "flat"  # the text ended up outside the badge: nothing enclosed is left
     composite = fg * alpha[..., None] + bg * (1 - alpha[..., None])
     image, meta = degrade(rng, composite, extra=extra_degrade)
     meta.update(category=category, size=f"{w}x{h}", colours=len(colours), source="procedural")
@@ -434,6 +438,32 @@ def _far_colour(rng, labs: np.ndarray, min_de: float, pick=background_colour) ->
     return colour
 
 
+# Below this colour difference (CIELAB ΔE) a logo pixel can't be told apart from a solid background.
+SAME_AS_BG_DE = 6.0
+
+
+def settle_bg_coloured(fg: np.ndarray, alpha: np.ndarray, bg_colour: np.ndarray) -> tuple[np.ndarray, int]:
+    """Make the ground truth decidable on a solid background.
+
+    Logo parts with the background's colour are invisible. They count as logo (opaque) only when other
+    logo parts enclose them, like white text on a red badge on white. If they connect to the open
+    background (blue letters on the same blue, running into the surroundings), nothing in the image
+    says they exist: they become transparent.
+
+    Returns (alpha, enclosed): the corrected alpha and how many opaque background-coloured pixels are
+    enclosed (and so stay opaque).
+    """
+    bg_colour = np.asarray(bg_colour, np.float32)
+    composite = fg * alpha[..., None] + bg_colour * (1 - alpha[..., None])
+    de = np.linalg.norm(to_lab(composite) - to_lab(bg_colour), axis=-1)
+    same = (de < SAME_AS_BG_DE).astype(np.uint8)
+    _, labels = cv2.connectedComponents(same, connectivity=8)
+    border = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    open_bg = np.isin(labels, border[border > 0]) & (same > 0)
+    enclosed = int(((same > 0) & ~open_bg & (alpha > 0.5)).sum())
+    return np.where(open_bg, 0.0, alpha).astype(np.float32), enclosed
+
+
 def make_real_sample(
     rng: np.random.Generator,
     category: str,
@@ -456,20 +486,30 @@ def make_real_sample(
 
     if category == "bg_inside":
         # Background = a colour that appears in the logo but doesn't cover all of it (white text on
-        # a red badge, on white). Those parts stay opaque in the ground truth.
-        choice = None
+        # a red badge, on white). Those parts stay opaque in the ground truth, but only where other
+        # logo parts enclose them (see settle_bg_coloured).
+        choice, tries = None, 0
+        min_enclosed = max(16, int(0.01 * (alpha > 0.5).sum()))
         for idx in rng.permutation(len(pix))[:32]:
             share = (np.linalg.norm(labs - labs[idx], axis=1) < 10).mean()
-            if 0.05 <= share <= 0.6:
-                choice = pix[idx]
+            if not 0.05 <= share <= 0.6:
+                continue
+            settled, enclosed = settle_bg_coloured(fg, alpha, pix[idx])
+            if enclosed >= min_enclosed:
+                choice, alpha = pix[idx], settled
+                break
+            tries += 1
+            if tries >= 8:
                 break
         if choice is None:
-            category = "flat"  # one-colour logo: can't be bg_inside
+            category = "flat"  # no logo colour that the rest of the logo encloses
         else:
             bg = np.broadcast_to(choice, (h, w, 3)).astype(np.float32)
 
     if category == "flat":
-        bg = np.broadcast_to(_far_colour(rng, labs, 25), (h, w, 3)).astype(np.float32)
+        bg_c = _far_colour(rng, labs, 25)
+        alpha, _ = settle_bg_coloured(fg, alpha, bg_c)  # the few logo colours near bg_c
+        bg = np.broadcast_to(bg_c, (h, w, 3)).astype(np.float32)
     elif category == "gradient":
         c1 = _far_colour(rng, labs, 25)
         c2 = shifted_colour(rng, c1, rng.uniform(10, 40))
@@ -481,7 +521,9 @@ def make_real_sample(
             bg = textured_background(rng, h, w, _far_colour(rng, labs, 35))
     elif category == "low_contrast":
         base = pix[int(rng.integers(len(pix)))]
-        bg = np.broadcast_to(shifted_colour(rng, base, rng.uniform(8, 15)), (h, w, 3)).astype(np.float32)
+        bg_c = shifted_colour(rng, base, rng.uniform(8, 15))
+        alpha, _ = settle_bg_coloured(fg, alpha, bg_c)
+        bg = np.broadcast_to(bg_c, (h, w, 3)).astype(np.float32)
     elif category != "bg_inside":
         raise ValueError(f"unknown category {category!r}")
 

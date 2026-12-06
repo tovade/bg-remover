@@ -1,0 +1,13 @@
+# ~35 M experiment (overnight run): same family, decoder and schedule as regnety016/032_unet,
+# trained after the photo backgrounds are expanded to ~2,000 (see docs/PLAN.md, Phase 3).
+# Over the 15 M shipping budget on purpose.
+model:
+  encoder: tu-regnety_064          # ImageNet weights: timm/regnety_064.ra3_in1k (Apache-2.0)
+  decoder_channels: [256, 128, 64, 32, 16]
+  max_params_m: 36
+train:
+  steps: 40000
+  batch_size: 8
+data:                              # the expanded sets (old ones are untouched for the 15/25 M runs)
+  logo_dirs: [data/sources/wikimedia_pd_textlogo_3k]
+  bg_dirs: [data/sources/wikimedia_cc0_photos_2k]

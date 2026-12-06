@@ -136,6 +136,47 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
 
 **Done when:** the model clearly beats the Phase 1 baseline on every eval category, especially gradients/photos/holes.
 
+**Status: first comparison running.**
+- [x] `MattingNet` (`model.py`): smp U-Net + a small full-resolution head that sees the raw image (the U-Net's
+  highest skip is at ½ res). Normalisation and padding to ×32 happen inside: input RGB [0, 1], output
+  (α, FG RGB). The budget is checked when the model is built.
+- [x] Losses (`losses.py`): α L1 + Laplacian pyramid + gradient + composite on black and white + FG L1.
+  (No separate BCE/IoU mask loss for now: the Laplacian pyramid's coarse levels cover the shape.)
+- [x] `scripts/train.py`: bf16, channels_last, AdamW + warmup/cosine, EMA 0.999, resume, TensorBoard.
+  Validates on generated images from training logos vs held-out logos: a growing gap means memorising.
+- [x] `scripts/evaluate.py --method runs/train/<run>` evaluates a trained model.
+- [ ] **15 M vs 25 M** on identical data and schedule (40k steps, batch 8 × 512², ~3 h and ~5 h). Same family
+  and decoder, so size is the only difference:
+
+  | Config | Encoder (ImageNet weights) | Params |
+  |---|---|---|
+  | `regnety016_unet` | RegNetY-016 (`tv2_in1k`, BSD-3) | 14.5 M |
+  | `regnety032_unet` | RegNetY-032 (`ra_in1k`, Apache-2.0) | 24.2 M |
+
+  Results go in `docs/RESULTS.md`. The 25 M model is over the shipping budget on purpose: it measures what
+  extra capacity buys.
+- [ ] **Next: 35 M model on ~2,000 photos (overnight run, planned for 2026-12-07).**
+  1. *Started 2026-12-07 00:40:* ~3,000 logos and ~2,000 photos, downloaded into separate folders
+     (`wikimedia_pd_textlogo_3k`, `wikimedia_cc0_photos_2k`, each starting as a copy of the current set) so
+     the running 15 M vs 25 M comparison keeps its data. The stable split keeps held-out logos and photos held
+     out. `configs/regnety064_unet.yaml` already points at the new folders.
+     `uv run python scripts/fetch_wikimedia_logos.py --out data/sources/wikimedia_pd_textlogo_3k --count 3000 --per-prefix 6`
+     `uv run python scripts/fetch_wikimedia_photos.py --out data/sources/wikimedia_cc0_photos_2k --count 2000 --per-prefix 4`
+     Also new since the 15/25 M runs: bg_inside only where the background-coloured parts are enclosed
+     (see RESULTS.md, v2 test set).
+  2. Check: `uv run python scripts/preview_data.py --workers 8` (photo count, ≥ 40 samples/s).
+  3. *Overnight:* `uv run python scripts/train.py --config configs/regnety064_unet.yaml`
+     RegNetY-064 U-Net, **35.2 M** params (`ra3_in1k`, Apache-2.0), same decoder and 40k-step schedule. Step time
+     not measured yet: expect ~4–6 h. If the 25 M run's curves are still falling at the end, raise to 60k steps.
+     **Alternative: 45 M** (RegNetY-080 U-Net, 45.7 M) if the 25 M clearly beats the 15 M (say ≥ 15% lower MAE).
+     The 25 M step time (~260 ms vs 220 ms for 15 M) suggests ~4–5 h for 45 M; measure step time and VRAM first.
+  4. If the night has room (~2.5 h more): also train `configs/regnety016_unet_3k.yaml` (the 15 M on the new data).
+     Without it, a better 35 M result can't be pinned on size vs on more photos.
+  5. Evaluate on `data/eval/real_composite_v2` (all runs, the 15 M and 25 M included, are scored on it), and add the
+     row to `docs/RESULTS.md`.
+  Risk: a 35–45 M model may start memorising logos. The train-vs-held-out gap in the validation log shows it
+  (the 15 M already ends at +0.7 MAE on 860 logos); the ~3,000 logos are there for that.
+
 ## Phase 4: Export + optimisation
 
 - ONNX export (dynamic H/W, opset 17+). **Parity test:** PyTorch vs ONNX output max-diff < 1e-3.
