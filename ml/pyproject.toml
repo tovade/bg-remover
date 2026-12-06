@@ -1,0 +1,48 @@
+[project]
+name = "logo-matting"
+version = "0.1.0"
+description = "Data generation, training and ONNX export for the logo background-removal model"
+readme = "README.md"
+requires-python = ">=3.12,<3.16"
+dependencies = [
+    "torch>=2.14",
+    "torchvision",
+    "timm",
+    "segmentation-models-pytorch",
+    "albumentations",
+    "opencv-python-headless",
+    "pillow",
+    "numpy",
+    "pyyaml",
+    "tqdm",
+    "tensorboard",
+    "onnx",
+    "onnxruntime",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/logo_matting"]
+
+# CUDA 13.0 wheels: needed for the RTX 50-series (Blackwell, sm_120) GPU.
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

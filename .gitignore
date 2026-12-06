@@ -1,0 +1,40 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- Node / frontend ---
+node_modules/
+dist/
+.vite/
+
+# --- Rust / Tauri ---
+target/
+
+# --- ML artefacts (large: keep out of git, use releases or Git LFS) ---
+ml/data/*
+!ml/data/.gitkeep
+!ml/data/README.md
+ml/runs/
+ml/checkpoints/
+models/*
+!models/.gitkeep
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+wandb/
+mlruns/
+
+# --- OS / editors / secrets ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.env
