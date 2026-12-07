@@ -9,6 +9,8 @@ export type Settings = {
   feather: number;
   trim: boolean;
   padding: number;
+  /** SVG export: the most colours to keep (0 = all). */
+  svgColors: number;
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -18,7 +20,11 @@ export const DEFAULT_SETTINGS: Settings = {
   feather: 0,
   trim: false,
   padding: 0,
+  svgColors: 0,
 };
+
+/** Mirrors `Stroke` in touchup.rs: a touch-up brush stroke in full-image pixels. */
+export type Stroke = { keep: boolean; radius: number; points: [number, number][] };
 
 /** Mirrors `Processor` in inference.rs. */
 export type Processor =
@@ -38,6 +44,10 @@ export type EngineStatus = {
   precision: string | null;
   note: string | null;
   error: string | null;
+  /** "Faster on the graphics card" is on. */
+  fast: boolean;
+  /** It applies to the processor in use (a graphics card with the fp16 model). */
+  fastAvailable: boolean;
 };
 
 export type Adapter = { index: number; name: string; luid: string; vramMb: number; software: boolean };
@@ -59,10 +69,12 @@ export type View = "result" | "original";
 export const engineStatus = () => invoke<EngineStatus>("engine_status");
 export const listProcessors = () => invoke<Adapter[]>("list_processors");
 export const setProcessor = (processor: Processor) => invoke<EngineStatus>("set_processor", { processor });
+export const setFast = (on: boolean) => invoke<EngineStatus>("set_fast", { on });
 
 export const addImage = (path: string) => invoke<ItemInfo>("add_image", { path });
 export const addImageBytes = (bytes: Uint8Array, name: string) =>
   invoke<ItemInfo>("add_image_bytes", bytes, { headers: { "x-name": name } });
+export const setEdits = (id: number, strokes: Stroke[]) => invoke<void>("set_edits", { id, strokes });
 export const removeImage = (id: number) => invoke<void>("remove_image", { id });
 
 /** The preview as ImageData (the command sends width, height, then RGBA bytes). */
@@ -72,6 +84,25 @@ export async function renderPreview(id: number, settings: Settings, view: View):
   const w = head.getUint32(0, true);
   const h = head.getUint32(4, true);
   return new ImageData(new Uint8ClampedArray(buf, 8, w * h * 4), w, h);
+}
+
+/** The preview traced to SVG, drawn back into pixels: what an SVG export will look like. */
+export async function tracePreview(id: number, settings: Settings): Promise<ImageData> {
+  const svg = await invoke<string>("trace_preview", { id, settings });
+  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    return ctx.getImageData(0, 0, c.width, c.height);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export const exportImage = (id: number, settings: Settings, path: string) =>

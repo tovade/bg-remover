@@ -28,11 +28,13 @@ type SettingsProps = {
   processor: Processor;
   switching: boolean;
   onProcessor: (p: Processor) => void;
+  fast: boolean;
+  onFast: (on: boolean) => void;
   onClose: () => void;
 };
 
 /** Settings → which processor runs the model. */
-export function SettingsDialog({ status, processor, switching, onProcessor, onClose }: SettingsProps) {
+export function SettingsDialog({ status, processor, switching, onProcessor, fast, onFast, onClose }: SettingsProps) {
   const [adapters, setAdapters] = useState<Adapter[]>([]);
   useEffect(() => {
     listProcessors().then(setAdapters).catch(() => setAdapters([]));
@@ -79,6 +81,17 @@ export function SettingsDialog({ status, processor, switching, onProcessor, onCl
           </label>
         ))}
       </fieldset>
+      <label className="choice">
+        <input type="checkbox" checked={fast} onChange={(e) => onFast(e.target.checked)} />
+        <span>
+          Faster on the graphics card
+          <span className="hint">
+            {status && !status.fastAvailable && !switching
+              ? "Only applies when the model runs on a graphics card."
+              : "Up to 8× faster after the first logo of each size. Slightly less accurate on logos whose inner parts have the background's colour."}
+          </span>
+        </span>
+      </label>
       <div className="engine-line" aria-live="polite">
         {switching && "Loading the model…"}
         {!switching && status?.error && <span className="error">{status.error}</span>}

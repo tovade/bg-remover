@@ -15,11 +15,12 @@ class Predictor:
     """
 
     def __init__(self, model: torch.nn.Module, device: str | torch.device | None = None, max_side: int = 1024,
-                 amp: bool = True):
+                 amp: bool = True, pad_multiple: int = 0, pad_canvas: int = 0):
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.model = model.to(self.device).eval().to(memory_format=torch.channels_last)
         self.max_side = max_side
         self.amp = amp and self.device.type == "cuda"
+        self.pad_multiple, self.pad_canvas = pad_multiple, pad_canvas
 
     @torch.inference_mode()
     def __call__(self, rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -28,13 +29,28 @@ class Predictor:
         scale = min(1.0, self.max_side / max(h, w))
         if scale < 1:
             x = F.interpolate(x, size=(round(h * scale), round(w * scale)), mode="area")
+        th, tw = x.shape[-2:]
+        ph, pw = padded_size(th, tw, self.pad_multiple, self.pad_canvas)
+        if (ph, pw) != (th, tw):
+            x = F.pad(x, (0, pw - tw, 0, ph - th), mode="replicate")
         x = x.contiguous(memory_format=torch.channels_last)
         with torch.autocast(self.device.type, dtype=torch.bfloat16, enabled=self.amp):
-            out = self.model(x).float()
+            out = self.model(x).float()[..., :th, :tw]
         if scale < 1:
             out = F.interpolate(out, size=(h, w), mode="bilinear", align_corners=False).clamp_(0, 1)
         out = out[0].cpu().numpy()
         return out[0], out[1:].transpose(1, 2, 0)
+
+
+def padded_size(h: int, w: int, multiple: int = 0, canvas: int = 0) -> tuple[int, int]:
+    """The size an (h, w) network input is padded to (bottom/right, edge pixels repeated), so that runtimes
+    which are only fast at a fixed input size (DirectML with fp16) see few different sizes:
+    ``multiple``: round each side up to it; ``canvas``: one fixed canvas, ``canvas`` × ``canvas``."""
+    if canvas:
+        return max(h, canvas), max(w, canvas)
+    if multiple:
+        return -(-h // multiple) * multiple, -(-w // multiple) * multiple
+    return h, w
 
 
 def load_predictor(path, **kwargs) -> Predictor:

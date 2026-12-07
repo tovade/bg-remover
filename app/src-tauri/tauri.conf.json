@@ -26,6 +26,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "GraphicsAndDesign",
+    "shortDescription": "Removes backgrounds from logos",
+    "longDescription": "Makes the background of logos transparent with a model that runs on your own computer, on the graphics card or the processor. Saves PNG, WebP or traced SVG.",
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser"
+      }
+    },
     "resources": {
       "../../models/logo_matting_fp16.onnx": "models/logo_matting_fp16.onnx",
       "../../models/logo_matting_int8.onnx": "models/logo_matting_int8.onnx",

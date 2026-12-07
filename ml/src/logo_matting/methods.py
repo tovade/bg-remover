@@ -32,9 +32,10 @@ METHODS: dict[str, Method] = {
 }
 
 
-def get_method(name: str, max_side: int | None = None) -> Method:
+def get_method(name: str, max_side: int | None = None, pad_multiple: int = 0, pad_canvas: int = 0) -> Method:
     """A built-in method by name, or a trained model: a checkpoint (.pt), a training run folder or an
-    exported .onnx file (run on the CPU). ``max_side``: the long side models run at (default 1024)."""
+    exported .onnx file (run on the CPU). ``max_side``: the long side models run at (default 1024).
+    ``pad_multiple`` / ``pad_canvas`` (checkpoints only): pad the network input, see ``infer.padded_size``."""
     if name in METHODS:
         return METHODS[name]
     path = Path(name)
@@ -44,7 +45,7 @@ def get_method(name: str, max_side: int | None = None) -> Method:
     if path.suffix == ".pt" and path.is_file():
         from .infer import load_predictor
 
-        return load_predictor(path, **kwargs)
+        return load_predictor(path, pad_multiple=pad_multiple, pad_canvas=pad_canvas, **kwargs)
     if path.suffix == ".onnx" and path.is_file():
         from .onnx_infer import OnnxPredictor
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Settings } from "./api";
-import type { Backdrop, Mode } from "./Stage";
+import type { Backdrop, Mode, Tool } from "./Stage";
 
 type SliderProps = {
   label: string;
@@ -44,6 +44,13 @@ type AdjustProps = {
   onReset: () => void;
   mode: Mode;
   onMode: (m: Mode) => void;
+  tool: Tool;
+  onTool: (t: Tool) => void;
+  brush: number;
+  onBrush: (b: number) => void;
+  strokeCount: number;
+  onUndo: () => void;
+  onClearStrokes: () => void;
   backdrop: Backdrop;
   onBackdrop: (b: Backdrop) => void;
   customColor: string;
@@ -60,11 +67,25 @@ const MODES: { id: Mode; label: string }[] = [
   { id: "original", label: "Original" },
 ];
 
+const TOOLS: { id: Tool; label: string }[] = [
+  { id: "off", label: "Off" },
+  { id: "keep", label: "Keep" },
+  { id: "remove", label: "Remove" },
+];
+
 const BACKDROPS: { id: Backdrop; label: string }[] = [
   { id: "checker", label: "Transparent" },
   { id: "white", label: "White" },
   { id: "black", label: "Black" },
 ];
+
+const FORMATS = [
+  { id: "png", label: "PNG", title: "Pixels with transparency" },
+  { id: "webp", label: "WebP", title: "Lossless WebP: smaller than PNG" },
+  { id: "svg", label: "SVG", title: "Vector shapes: sharp at any size" },
+];
+
+const SVG_COLORS = [0, 16, 8, 4, 2];
 
 /** The right-hand panel: how to look at the result, how to adjust it, and saving it. */
 export function AdjustPanel(p: AdjustProps) {
@@ -179,15 +200,68 @@ export function AdjustPanel(p: AdjustProps) {
         )}
       </section>
 
-      <section className="save">
-        <h2>Save</h2>
-        <div className="segmented" role="radiogroup" aria-label="File format">
-          {["png", "webp"].map((f) => (
-            <button key={f} role="radio" aria-checked={p.format === f} onClick={() => p.onFormat(f)}>
-              {f === "png" ? "PNG" : "WebP (lossless)"}
+      <section>
+        <div className="section-head">
+          <h2>Touch up</h2>
+          {p.strokeCount > 0 && (
+            <span className="head-actions">
+              <button className="link" onClick={p.onUndo} title="Ctrl+Z">
+                Undo
+              </button>
+              <button className="link" onClick={p.onClearStrokes}>
+                Clear
+              </button>
+            </span>
+          )}
+        </div>
+        <div className="segmented" role="radiogroup" aria-label="Touch-up brush">
+          {TOOLS.map((t) => (
+            <button key={t.id} role="radio" aria-checked={p.tool === t.id} onClick={() => p.onTool(t.id)}>
+              {t.label}
             </button>
           ))}
         </div>
+        {p.tool !== "off" && (
+          <Slider
+            label="Brush size"
+            hint="Paint over what the model got wrong. Esc puts the brush away."
+            value={p.brush}
+            min={2}
+            max={80}
+            step={1}
+            unit=" px"
+            onChange={p.onBrush}
+          />
+        )}
+        {p.tool === "off" && <span className="hint">Paint the logo back in, or erase leftovers.</span>}
+      </section>
+
+      <section className="save">
+        <h2>Save</h2>
+        <div className="segmented" role="radiogroup" aria-label="File format">
+          {FORMATS.map((f) => (
+            <button key={f.id} role="radio" aria-checked={p.format === f.id} onClick={() => p.onFormat(f.id)} title={f.title}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+        {p.format === "svg" && (
+          <label className="control">
+            <span className="control-head">
+              <span>Colours</span>
+            </span>
+            <select value={s.svgColors} onChange={(e) => set({ svgColors: Number(e.target.value) })}>
+              {SVG_COLORS.map((n) => (
+                <option key={n} value={n}>
+                  {n === 0 ? "All colours" : `At most ${n}`}
+                </option>
+              ))}
+            </select>
+            <span className="hint">
+              The logo is traced into shapes. Soft edges become sharp, and see-through parts become solid.
+            </span>
+          </label>
+        )}
         <button className="primary" onClick={p.onSave} disabled={!p.canSave}>
           Save cut-out…
         </button>

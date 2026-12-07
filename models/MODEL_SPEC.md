@@ -39,6 +39,11 @@ reference for the golden tests. `LOGO_MODEL_PATH=<file.onnx>` makes the app use 
 
 - Name `image`, type float32, shape `(1, 3, H, W)`: batch 1, planar RGB (NCHW).
 - H and W: any size from 8 to 8192. Padding to a multiple of 32 happens **inside** the model.
+- Optional, for speed only: a runtime may pad further itself (edge pixels repeated at the bottom and
+  right, as the model does) and crop the output back. The app does this for its "Faster on the
+  graphics card" setting (multiples of 256, one fixed-size DirectML session per size). It is not the
+  reference: it costs 0.1 MAE on v2 overall and 1.8 on `bg_inside` (`docs/RESULTS.md`). The Python
+  reference does the same with `Predictor(pad_multiple=256)` / `evaluate.py --pad-multiple 256`.
 - Values in [0, 1]: the 8-bit sRGB value / 255, as stored in the file. No gamma, colour management or
   mean/std normalisation: **normalisation happens inside the model.**
 - Images with an alpha channel: flatten onto white first (`rgb · a + 1 · (1 − a)`), as training and

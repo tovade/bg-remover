@@ -12,13 +12,17 @@ import {
   removeImage,
   renderPreview,
   save,
+  setEdits,
+  tracePreview,
+  setFast,
   setProcessor,
   type EngineStatus,
   type ItemInfo,
   type Processor,
   type Settings,
+  type Stroke,
 } from "./api";
-import { Stage, type Backdrop, type Mode } from "./Stage";
+import { Stage, type Backdrop, type Mode, type Tool } from "./Stage";
 import { AdjustPanel } from "./Panels";
 import { BatchDialog, SettingsDialog } from "./Dialogs";
 import "./App.css";
@@ -26,7 +30,7 @@ import "./App.css";
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
 /** An image in the list: being processed, failed, or ready (with its info from Rust). */
-type Entry = { key: number; name: string; info?: ItemInfo; error?: string; thumb?: string };
+type Entry = { key: number; name: string; info?: ItemInfo; error?: string; thumb?: string; strokes?: Stroke[] };
 
 type Notice = { text: string; kind: "info" | "error"; reveal?: string };
 
@@ -60,9 +64,12 @@ export default function App() {
   const [processor, setProcessorState] = useState<Processor>(() =>
     loadSaved<Processor>("processor", { kind: "auto" }),
   );
+  const [fast, setFastState] = useState(() => loadSaved("fast", false));
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [switching, setSwitching] = useState(true);
   const [result, setResult] = useState<ImageData | null>(null);
+  const [tool, setTool] = useState<Tool>("off");
+  const [brush, setBrush] = useState(() => loadSaved("brush", 16));
   const [original, setOriginal] = useState<ImageData | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dialog, setDialog] = useState<null | { kind: "settings" } | { kind: "batch"; input: string | null }>(
@@ -75,10 +82,12 @@ export default function App() {
   useEffect(() => save("backdrop", backdrop), [backdrop]);
   useEffect(() => save("customColor", customColor), [customColor]);
   useEffect(() => save("format", format), [format]);
+  useEffect(() => save("brush", brush), [brush]);
 
   // Load the model on the saved processor at start-up.
   useEffect(() => {
-    setProcessor(processor)
+    setFast(fast)
+      .then(() => setProcessor(processor))
       .then(setStatus)
       .catch((e) => setNotice({ text: String(e), kind: "error" }))
       .finally(() => setSwitching(false));
@@ -98,8 +107,37 @@ export default function App() {
     }
   };
 
+  const chooseFast = async (on: boolean) => {
+    setFastState(on);
+    save("fast", on);
+    try {
+      setStatus(await setFast(on));
+    } catch (e) {
+      setNotice({ text: String(e), kind: "error" });
+    }
+  };
+
   const current = entries.find((e) => e.key === selected);
   const currentId = current?.info?.id;
+  const strokes = current?.strokes;
+
+  // Touch-up: the strokes live here (for undo) and are sent to Rust, which paints them into the result.
+  const updateStrokes = useCallback(
+    async (next: Stroke[]) => {
+      if (!current?.info) return;
+      try {
+        await setEdits(current.info.id, next);
+        setEntries((es) => es.map((e) => (e.key === current.key ? { ...e, strokes: next } : e)));
+      } catch (err) {
+        setNotice({ text: String(err), kind: "error" });
+      }
+    },
+    [current],
+  );
+  const addStroke = (s: Stroke) => updateStrokes([...(strokes ?? []), s]);
+  const undoStroke = useCallback(() => {
+    if (strokes?.length) updateStrokes(strokes.slice(0, -1));
+  }, [strokes, updateStrokes]);
 
   // Images are processed one at a time, in the order they were added.
   const queue = useRef<Promise<void>>(Promise.resolve());
@@ -179,7 +217,7 @@ export default function App() {
 
   // Re-render the preview when the image or the adjustments change. While one render runs, later
   // changes collapse into one follow-up render, so dragging a slider never piles up work.
-  const pending = useRef<{ id: number; settings: Settings } | null>(null);
+  const pending = useRef<{ id: number; settings: Settings; vector: boolean } | null>(null);
   const busy = useRef(false);
   const pump = useCallback(async () => {
     if (busy.current || !pending.current) return;
@@ -187,7 +225,8 @@ export default function App() {
     const job = pending.current;
     pending.current = null;
     try {
-      const data = await renderPreview(job.id, job.settings, "result");
+      // With SVG chosen, the preview shows the traced shapes, so what you see is what you save.
+      const data = job.vector ? await tracePreview(job.id, job.settings) : await renderPreview(job.id, job.settings, "result");
       setResult(data);
       setEntries((es) => es.map((e) => (e.info?.id === job.id && !e.thumb ? { ...e, thumb: thumbnail(data) } : e)));
     } catch (err) {
@@ -200,9 +239,11 @@ export default function App() {
 
   useEffect(() => {
     if (currentId === undefined) return;
-    pending.current = { id: currentId, settings };
+    // While touching up, show the whole canvas (no trim) so strokes land where they are painted.
+    const s = tool === "off" ? settings : { ...settings, trim: false };
+    pending.current = { id: currentId, settings: s, vector: format === "svg" };
     pump();
-  }, [currentId, settings, pump]);
+  }, [currentId, settings, format, tool, strokes, pump]);
 
   useEffect(() => {
     setResult(null);
@@ -230,7 +271,7 @@ export default function App() {
 
   const saveCurrent = useCallback(async () => {
     if (!current?.info) return;
-    const ext = format === "webp" ? "webp" : "png";
+    const ext = format === "webp" || format === "svg" ? format : "png";
     const path = await saveDialog({
       title: "Save cut-out",
       defaultPath: `${stem(current.name)}-transparent.${ext}`,
@@ -249,7 +290,12 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (dialog || (e.target as HTMLElement).closest("input, textarea")) return;
-      if (e.ctrlKey && e.key.toLowerCase() === "o") {
+      if (e.ctrlKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        undoStroke();
+      } else if (e.key === "Escape" && tool !== "off") {
+        setTool("off");
+      } else if (e.ctrlKey && e.key.toLowerCase() === "o") {
         e.preventDefault();
         openFiles();
       } else if (e.ctrlKey && e.key.toLowerCase() === "s") {
@@ -266,7 +312,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialog, entries, openFiles, remove, saveCurrent, selected]);
+  }, [dialog, entries, openFiles, remove, saveCurrent, selected, tool, undoStroke]);
 
   const statusText = switching
     ? "Loading the model…"
@@ -327,6 +373,11 @@ export default function App() {
             backdrop={backdrop}
             customColor={customColor}
             busy={!result}
+            caption={format === "svg" ? "Vector preview" : undefined}
+            tool={tool}
+            brush={brush}
+            imageSize={[current.info.width, current.info.height]}
+            onStroke={addStroke}
           />
         ) : current?.error ? (
           <div className="empty">
@@ -359,6 +410,16 @@ export default function App() {
         onReset={() => setSettings(DEFAULT_SETTINGS)}
         mode={mode}
         onMode={setMode}
+        tool={tool}
+        onTool={(t) => {
+          setTool(t);
+          if (t !== "off") setMode("result");
+        }}
+        brush={brush}
+        onBrush={setBrush}
+        strokeCount={strokes?.length ?? 0}
+        onUndo={undoStroke}
+        onClearStrokes={() => updateStrokes([])}
         backdrop={backdrop}
         onBackdrop={setBackdrop}
         customColor={customColor}
@@ -402,6 +463,8 @@ export default function App() {
           processor={processor}
           switching={switching}
           onProcessor={chooseProcessor}
+          fast={fast}
+          onFast={chooseFast}
           onClose={() => setDialog(null)}
         />
       )}

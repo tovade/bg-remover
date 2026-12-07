@@ -167,6 +167,35 @@ pub fn resize_linear(src: &Planar, height: usize, width: usize) -> Planar {
     out
 }
 
+/// `src` grown to `height` × `width` at the bottom and right, repeating the last row and column (the
+/// model's own padding, "replicate").
+pub fn pad_replicate(src: &Planar, height: usize, width: usize) -> Planar {
+    assert!(height >= src.height && width >= src.width);
+    let mut out = Planar::new(src.channels, height, width);
+    for c in 0..src.channels {
+        let plane = src.plane(c);
+        for y in 0..height {
+            let row = &plane[y.min(src.height - 1) * src.width..][..src.width];
+            let dst = &mut out.data[(c * height + y) * width..][..width];
+            dst[..src.width].copy_from_slice(row);
+            dst[src.width..].fill(row[src.width - 1]);
+        }
+    }
+    out
+}
+
+/// The top-left `height` × `width` of `src`.
+pub fn crop(src: &Planar, height: usize, width: usize) -> Planar {
+    let mut out = Planar::new(src.channels, height, width);
+    for c in 0..src.channels {
+        for y in 0..height {
+            let from = (c * src.height + y) * src.width;
+            out.data[(c * height + y) * width..][..width].copy_from_slice(&src.data[from..from + width]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +239,13 @@ mod tests {
     fn transparent_pixels_become_white() {
         let img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0])));
         assert_eq!(flatten_on_white(&img).get_pixel(0, 0).0, [255, 255, 255]);
+    }
+    #[test]
+    fn pad_then_crop_round_trips() {
+        let src = Planar { channels: 2, height: 2, width: 3, data: (0..12).map(|v| v as f32).collect() };
+        let big = pad_replicate(&src, 4, 5);
+        // Channel 0: rows [0 1 2], [3 4 5]; the last row and column repeat.
+        assert_eq!(&big.data[..20], &[0., 1., 2., 2., 2., 3., 4., 5., 5., 5., 3., 4., 5., 5., 5., 3., 4., 5., 5., 5.]);
+        assert_eq!(crop(&big, 2, 3).data, src.data);
     }
 }

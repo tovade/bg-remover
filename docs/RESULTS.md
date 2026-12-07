@@ -249,10 +249,8 @@ Times in ms after warm-up, RTX 5070, 1024²:
 - The app sees a new size with almost every logo, so it runs at the slow fp16 rate: ~110 ms at 1024²
   plus ~400 ms the first time a session meets an unaligned size. That is fine in use, since inference runs
   once per image and the sliders only redo post-processing.
-- **Possible 4× speed-up (not done):** pad inputs to a few fixed sizes (e.g. multiples of 256 up to 1024)
-  and keep one fixed-size fp16 session per size, created on demand (~0.9 s each) and capped in number for
-  VRAM. That changes what the model sees (more padding), so it needs a check on v2 and an update to the
-  spec and the Python reference first.
+- The fix: pad inputs to a few fixed sizes and keep one fixed-size session per size. Done in Phase 6
+  as an opt-in setting, below.
 
 ### The app (Phase 5), release build
 
@@ -261,6 +259,50 @@ Times in ms after warm-up, RTX 5070, 1024²:
   first image after start-up included. A 267×200 logo: 220 ms.
 - Batch output matches the fp32 goldens to mean alpha difference ≤ 0.0004 (fp16 on DirectML).
 - Installers: NSIS 52 MB, MSI 57 MB (both models included).
+
+## Phase 6, 2026-12-07
+
+### Fixed-size sessions ("Faster on the graphics card")
+
+Inputs padded at the bottom/right (edge pixels repeated) to a multiple of 256, run on a fixed-size fp16
+DirectML session for that size (built in the background the first time a size comes up, ~0.8 s, at most
+6 kept), output cropped back.
+
+Quality on v2 (781 items, the Python reference with the same padding, `evaluate.py --pad-multiple` /
+`--pad-canvas`):
+
+| Padding | flat | gradient | textured | low_contrast | bg_inside | **all** |
+|---|---|---|---|---|---|---|
+| model's own (to ×32), the reference | 2.5 | 2.5 | 4.1 | 5.5 | 17.0 | **5.5** |
+| to ×256 | 1.9 | 2.3 | 4.3 | 5.3 | 18.8 | **5.6** |
+| one 1024² canvas for everything | 2.1 | 6.7 | 18.6 | 8.8 | 22.7 | **10.2** |
+
+Speed, `cargo run --release --example engine_speed [-- --fast]`: the 6 golden logos in turn, 3 rounds,
+RTX 5070, ms per logo in rounds 2–3:
+
+| | median | max |
+|---|---|---|
+| dynamic fp16 session (default) | 94 | 175 |
+| fixed-size sessions (`--fast`) | 15 | 89 |
+| CPU int8 | 26 | |
+
+- The ×256 padding is nearly free overall (flat and gradient even improve) but costs 1.8 MAE on bg_inside (more repeated border around
+  the logo shifts what counts as "enclosed"), the category that matters most here. So it is opt-in, off
+  by default. VRAM peak +870 MB vs +470 MB for the dynamic session.
+- The rust path matches the Python ×256 reference (same alpha within fp16 noise on the goldens).
+
+### SVG export
+
+`cargo run --release --example trace` traces the golden cut-outs (vtracer Poster preset, holes cut out,
+upscaled to ~1024 px before tracing). Coverage error = share of pixels where the rendered SVG and the
+cut-out disagree on opaque/transparent: 1.1–3.3% on most cases; the `gradient` case, with hairlines,
+18%. 20–100 ms per trace, 15–160 KB per file.
+
+### Installers
+
+NSIS 58 MB, MSI 65 MB (`npm run bundle`): app, `logo-bg-cli.exe`, both models, DirectML.dll. Tauri
+ships every binary of the crate by itself, so the CLI needs no `resources` entry (one made the MSI
+fail with a duplicate component).
 
 ## Real eval set (hand-labelled)
 

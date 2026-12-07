@@ -7,6 +7,7 @@ model:
 train:
   steps: 40000
   batch_size: 8
+  workers: 6               # 8 left ~1 GB of RAM free on this 32 GB laptop (each worker ~0.8 GB + logo cache)
 data:
   logo_dirs: [data/sources/wikimedia_pd_textlogo_3k]
   bg_dirs: [data/sources/wikimedia_cc0_photos_2k]

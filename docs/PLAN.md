@@ -244,12 +244,19 @@ Design of the processor choice: a list of the PC's graphics adapters plus two fi
 
 ## Phase 6: Polish + distribution
 
-- **SVG export** via vectorisation (`vtracer`). Logos are the ideal input for it.
-- Manual touch-up brush (keep/remove) for the occasional failure.
-- Windows installer (MSI/NSIS), app icon, auto-update. Model versioning (the app knows which model it ships).
-- Optional CLI mode for scripting.
-- Maybe: fixed-size fp16 sessions on DirectML for ~4× faster inference (27 vs 111 ms at 1024²). Needs
-  padding to a few sizes, which must be checked on v2 first (`docs/RESULTS.md`, "fp16 on DirectML").
+- [x] **SVG export** via vectorisation (`vtracer`, `app/src-tauri/src/vector.rs`): traced from the
+  finished cut-out (sliders and touch-ups included), holes kept, optional colour limit (16/8/4/2). The
+  preview shows the traced result when SVG is the chosen format.
+- [x] Manual touch-up brush (Keep/Remove, size, Ctrl+Z, per image, `touchup.rs`). Strokes are stored in
+  image pixels, so they apply at full size on export.
+- [x] Windows installer (MSI/NSIS, per-user NSIS), app icon (registration mark, `icons/source/make_icon.py`),
+  bundle descriptions. `npm run bundle` builds the CLI too and ships it next to the app.
+- [ ] Auto-update: not yet (needs a signing key and a place to host releases).
+- [x] Model versioning: done in Phase 5 (manifest metadata, shown in Settings).
+- [x] CLI mode for scripting (`logo-bg-cli`, same post-processing settings as the app, `--help`).
+- [x] Fixed-size fp16 sessions on DirectML, as the opt-in setting "Faster on the graphics card" (CLI
+  `--fast`): ~6× faster per logo, but bg_inside MAE 17.0 → 18.8 on v2, so off by default. Re-check
+  with the retrained model (`docs/RESULTS.md`, "Fixed-size sessions").
 
 ## Phase 7 (stretch): Improvement loop
 

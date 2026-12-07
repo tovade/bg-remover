@@ -3,9 +3,11 @@
 //! The input/output contract is `models/MODEL_SPEC.md`; pre/post-processing lives in `imaging.rs`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ort::environment::Environment;
+use crate::imaging::{crop, pad_replicate};
 use ort::ep::{self, ExecutionProvider};
 use ort::session::Session;
 use ort::value::Tensor;
@@ -57,10 +59,42 @@ pub struct EngineStatus {
     /// Why the engine isn't on the processor the user chose (e.g. the GPU is gone).
     pub note: Option<String>,
     pub error: Option<String>,
+    /// The "faster on the graphics card" setting.
+    pub fast: bool,
+    /// Whether it applies to the processor in use (DirectML with the fp16 file).
+    pub fast_available: bool,
+}
+
+/// "Faster on the graphics card": DirectML runs the fp16 model 4–8× faster with a session made for one
+/// fixed input size (`docs/RESULTS.md`, "fp16 on DirectML"). Inputs are then padded up to a multiple of
+/// `FIXED_STEP` (the way the model pads anyway: edge pixels repeated at the bottom and right), run on a
+/// session for that size, and cropped back. On v2 this costs 0.1 MAE overall (5.5 → 5.6) but 1.8 on
+/// logos with background-coloured inner parts (17.0 → 18.8), so it is opt-in. One fixed 1024² canvas
+/// for everything cost 4.7 MAE.
+pub fn fixed_size(h: usize, w: usize) -> (usize, usize) {
+    (h.div_ceil(FIXED_STEP) * FIXED_STEP, w.div_ceil(FIXED_STEP) * FIXED_STEP)
+}
+const FIXED_STEP: usize = 256;
+/// Fixed-size sessions kept loaded. Up to 1024 px there are 16 sizes; each session takes ~0.8 s to create.
+const MAX_FIXED_SESSIONS: usize = 6;
+
+/// Fixed-size sessions, built in the background: a size's first image runs on the normal session while
+/// its fixed session is created, and later images of that size use it.
+#[derive(Default)]
+struct FixedSessions {
+    /// Bumped when the processor changes, so builds for the old one are thrown away.
+    generation: u64,
+    /// Most recently used last.
+    ready: Vec<((usize, usize), Session)>,
+    building: Vec<(usize, usize)>,
+    /// A build failed: stop trying (the normal session still works).
+    failed: bool,
 }
 
 struct Loaded {
     session: Session,
+    /// On DirectML with the fp16 file: the provider settings, to create fixed-size sessions with.
+    fixed_dml: Option<ep::DirectML>,
     provider: Provider,
     device: String,
     path: PathBuf,
@@ -77,6 +111,8 @@ pub struct Engine {
     cpu_model: PathBuf,
     processor: Mutex<Processor>,
     loaded: Mutex<Option<Loaded>>,
+    fixed: Arc<Mutex<FixedSessions>>,
+    fast: AtomicBool,
 }
 
 impl Engine {
@@ -94,6 +130,8 @@ impl Engine {
             cpu_model,
             processor: Mutex::new(Processor::Auto),
             loaded: Mutex::new(None),
+            fixed: Arc::default(),
+            fast: AtomicBool::new(false),
         })
     }
 
@@ -103,7 +141,14 @@ impl Engine {
         if *p != processor {
             *p = processor;
             *self.loaded.lock().unwrap() = None;
+            let mut f = self.fixed.lock().unwrap();
+            *f = FixedSessions { generation: f.generation + 1, ..FixedSessions::default() };
         }
+    }
+
+    /// Turns the fixed-size sessions ("faster on the graphics card") on or off.
+    pub fn set_fast(&self, on: bool) {
+        self.fast.store(on, Ordering::SeqCst);
     }
 
     fn model_found(&self) -> bool {
@@ -117,11 +162,7 @@ impl Engine {
     }
 
     fn load(&self, path: &Path, dml: Option<ep::DirectML>) -> Result<Session, String> {
-        let mut b = Session::builder(&self.env).map_err(|e| e.to_string())?;
-        if let Some(dml) = dml {
-            b = b.with_execution_providers([dml.build().error_on_failure()]).map_err(|e| e.to_string())?;
-        }
-        b.commit_from_file(path).map_err(|e| e.to_string())
+        build_session(&self.env, path, dml, None)
     }
 
     /// Loads the model on the chosen processor if it isn't loaded yet. A GPU that fails or is gone falls
@@ -138,8 +179,8 @@ impl Engine {
             return Err(format!("Model not found at {}", self.gpu_model.display()));
         }
         let try_gpu = |adapter: Option<gpu::Adapter>, dml: ep::DirectML| {
-            self.load(&self.file(true), Some(dml))
-                .map(|s| (s, adapter.map_or_else(|| "GPU".to_string(), |a| a.name)))
+            self.load(&self.file(true), Some(dml.clone()))
+                .map(|s| (s, adapter.map_or_else(|| "GPU".to_string(), |a| a.name), dml))
         };
         let (attempt, mut note) = match processor {
             Processor::Cpu => (None, None),
@@ -164,11 +205,11 @@ impl Engine {
             None => None,
         };
 
-        let (session, provider, device, path) = match gpu_session {
-            Some((s, device)) => (s, Provider::DirectML, device, self.file(true)),
+        let (session, provider, device, path, dml) = match gpu_session {
+            Some((s, device, dml)) => (s, Provider::DirectML, device, self.file(true), Some(dml)),
             None => {
                 let path = self.file(false);
-                (self.load(&path, None)?, Provider::Cpu, "CPU".to_string(), path)
+                (self.load(&path, None)?, Provider::Cpu, "CPU".to_string(), path, None)
             }
         };
         let meta = session.metadata().map_err(|e| e.to_string())?;
@@ -181,7 +222,8 @@ impl Engine {
         }
         let (model_version, precision) = (meta.custom("model_version"), meta.custom("precision"));
         drop(meta);
-        Ok(Loaded { session, provider, device, path, model_version, precision, note })
+        let fixed_dml = dml.filter(|_| precision.as_deref() == Some("fp16"));
+        Ok(Loaded { session, fixed_dml, provider, device, path, model_version, precision, note })
     }
 
     /// Runs the model on a 3 × H × W image in [0, 1]. Returns 4 × H × W: alpha, then foreground RGB.
@@ -190,14 +232,43 @@ impl Engine {
         let mut guard = self.loaded.lock().map_err(|e| e.to_string())?;
         let loaded = self.ensure_loaded(&mut guard)?;
         let (h, w) = (input.height, input.width);
-        let tensor = Tensor::from_array(([1usize, 3, h, w], input.data.clone().into_boxed_slice()))
-            .map_err(|e| e.to_string())?;
-        let outputs = loaded.session.run(ort::inputs!["image" => tensor]).map_err(|e| e.to_string())?;
-        let (_, data) = outputs["matte"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-        if data.len() != 4 * h * w {
-            return Err(format!("Model returned {} values, expected {}", data.len(), 4 * h * w));
+        if let Some(dml) = loaded.fixed_dml.clone().filter(|_| self.fast.load(Ordering::SeqCst)) {
+            let size = fixed_size(h, w);
+            let mut cache = self.fixed.lock().unwrap();
+            if let Some(i) = cache.ready.iter().position(|(s, _)| *s == size) {
+                let entry = cache.ready.remove(i);
+                cache.ready.push(entry);
+                let session = &mut cache.ready.last_mut().unwrap().1;
+                let out = run_session(session, &pad_replicate(input, size.0, size.1))?;
+                return Ok(crop(&out, h, w));
+            }
+            if !cache.failed && !cache.building.contains(&size) {
+                cache.building.push(size);
+                let (env, path, generation, cache) =
+                    (self.env.clone(), loaded.path.clone(), cache.generation, Arc::clone(&self.fixed));
+                std::thread::spawn(move || {
+                    let built = build_session(&env, &path, Some(dml), Some(size));
+                    let mut c = cache.lock().unwrap();
+                    if c.generation != generation {
+                        return; // the processor changed meanwhile
+                    }
+                    c.building.retain(|s| *s != size);
+                    match built {
+                        Ok(session) => {
+                            if c.ready.len() >= MAX_FIXED_SESSIONS {
+                                c.ready.remove(0);
+                            }
+                            c.ready.push((size, session));
+                        }
+                        Err(e) => {
+                            eprintln!("fixed-size session for {size:?} failed ({e}); staying with the normal one");
+                            c.failed = true;
+                        }
+                    }
+                });
+            }
         }
-        Ok(Planar { channels: 4, height: h, width: w, data: data.to_vec() })
+        run_session(&mut loaded.session, input)
     }
 
     pub fn status(&self) -> EngineStatus {
@@ -217,8 +288,42 @@ impl Engine {
             precision: loaded.and_then(|l| l.precision.clone()),
             note: loaded.and_then(|l| l.note.clone()),
             error,
+            fast: self.fast.load(Ordering::SeqCst),
+            fast_available: loaded.is_some_and(|l| l.fixed_dml.is_some()),
         }
     }
+}
+
+/// `size`: fix the input's height and width (ONNX Runtime's free-dimension override).
+fn build_session(
+    env: &Environment,
+    path: &Path,
+    dml: Option<ep::DirectML>,
+    size: Option<(usize, usize)>,
+) -> Result<Session, String> {
+    let mut b = Session::builder(env).map_err(|e| e.to_string())?;
+    if let Some((h, w)) = size {
+        b = b
+            .with_dimension_override("height", h as i64)
+            .and_then(|b| b.with_dimension_override("width", w as i64))
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(dml) = dml {
+        b = b.with_execution_providers([dml.build().error_on_failure()]).map_err(|e| e.to_string())?;
+    }
+    b.commit_from_file(path).map_err(|e| e.to_string())
+}
+
+fn run_session(session: &mut Session, input: &Planar) -> Result<Planar, String> {
+    let (h, w) = (input.height, input.width);
+    let tensor =
+        Tensor::from_array(([1usize, 3, h, w], input.data.clone().into_boxed_slice())).map_err(|e| e.to_string())?;
+    let outputs = session.run(ort::inputs!["image" => tensor]).map_err(|e| e.to_string())?;
+    let (_, data) = outputs["matte"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+    if data.len() != 4 * h * w {
+        return Err(format!("Model returned {} values, expected {}", data.len(), 4 * h * w));
+    }
+    Ok(Planar { channels: 4, height: h, width: w, data: data.to_vec() })
 }
 
 /// Asks Windows for the high-performance GPU: the discrete one on laptops that also have an integrated
@@ -230,6 +335,13 @@ fn high_performance_dml() -> ep::DirectML {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixed_sizes_round_up_to_the_step() {
+        assert_eq!(fixed_size(200, 267), (256, 512));
+        assert_eq!(fixed_size(1024, 768), (1024, 768));
+        assert_eq!(fixed_size(1, 1025), (256, 1280));
+    }
 
     #[test]
     fn missing_model_is_reported_not_fatal() {

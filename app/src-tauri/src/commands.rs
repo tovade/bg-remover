@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use image::{ImageFormat, RgbaImage};
+use image::RgbaImage;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, State};
@@ -14,18 +14,26 @@ use tauri::{AppHandle, Emitter, State};
 use crate::gpu::{self, Adapter};
 use crate::imaging;
 use crate::inference::{Engine, EngineStatus, Processor};
-use crate::pipeline::predict;
+use crate::export::{cut_out, extension, images_in, save};
 use crate::postprocess::{Cutout, Settings, render};
+use crate::touchup::Stroke;
+use crate::vector;
 
 /// Previews are rendered from a copy at most this big: slider changes stay instant on huge images.
 const PREVIEW_SIDE: u32 = 1600;
-/// What batch processing picks up from a folder.
-pub const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
 struct Item {
     full: Cutout,
     /// A smaller copy for previews, if the image is bigger than `PREVIEW_SIDE`.
     preview: Option<Cutout>,
+    /// Touch-up strokes, in full-image pixels.
+    edits: Mutex<Vec<Stroke>>,
+}
+
+impl Item {
+    fn edits(&self) -> Vec<Stroke> {
+        self.edits.lock().unwrap().clone()
+    }
 }
 
 pub struct AppState {
@@ -70,6 +78,17 @@ pub fn list_processors() -> Vec<Adapter> {
     gpu::adapters().into_iter().filter(|a| !a.software).collect()
 }
 
+/// "Faster on the graphics card" on or off.
+#[tauri::command]
+pub async fn set_fast(state: AppStateRef<'_>, on: bool) -> Result<EngineStatus, String> {
+    let engine = Arc::clone(&state.engine);
+    blocking(move || {
+        engine.set_fast(on);
+        Ok(engine.status())
+    })
+    .await
+}
+
 /// Switches processor and loads the model there; the status says where it ended up.
 #[tauri::command]
 pub async fn set_processor(state: AppStateRef<'_>, processor: Processor) -> Result<EngineStatus, String> {
@@ -93,13 +112,11 @@ pub struct ItemInfo {
 }
 
 fn add(state: &AppState, img: image::DynamicImage, name: String, t0: Instant) -> Result<ItemInfo, String> {
-    let rgb = imaging::flatten_on_white(&img);
-    let matte = predict(&state.engine, &rgb)?;
-    let full = Cutout::new(&matte, rgb);
+    let full = cut_out(&state.engine, &img)?;
     let preview = full.downscaled(PREVIEW_SIDE);
     let info = ItemInfo { id: 0, name, width: full.width(), height: full.height(), ms: t0.elapsed().as_millis() as u64 };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    state.items.lock().unwrap().insert(id, Arc::new(Item { full, preview }));
+    state.items.lock().unwrap().insert(id, Arc::new(Item { full, preview, edits: Mutex::new(Vec::new()) }));
     Ok(ItemInfo { id, ..info })
 }
 
@@ -133,6 +150,13 @@ pub async fn add_image_bytes(state: AppStateRef<'_>, request: Request<'_>) -> Re
     .await
 }
 
+/// Replaces the image's touch-up strokes (the UI keeps the list, for undo).
+#[tauri::command]
+pub fn set_edits(state: AppStateRef<'_>, id: u32, strokes: Vec<Stroke>) -> Result<(), String> {
+    *state.item(id)?.edits.lock().unwrap() = strokes;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn remove_image(state: AppStateRef<'_>, id: u32) {
     state.items.lock().unwrap().remove(&id);
@@ -157,7 +181,7 @@ pub async fn render_preview(
                 image::Rgba([p[0], p[1], p[2], 255])
             })
         } else {
-            render(cut, &settings, scale)
+            render(cut, &settings, scale, &item.edits())
         };
         let mut out = Vec::with_capacity(8 + img.as_raw().len());
         out.extend_from_slice(&img.width().to_le_bytes());
@@ -168,19 +192,23 @@ pub async fn render_preview(
     .await
 }
 
-fn save(img: &RgbaImage, path: &Path) -> Result<(), String> {
-    let format = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("webp") => ImageFormat::WebP, // lossless
-        _ => ImageFormat::Png,
-    };
-    img.save_with_format(path, format).map_err(|e| format!("Could not save {}: {e}", path.display()))
-}
-
-/// Saves the full-size cut-out. The format follows the extension (.png or .webp).
+/// Saves the full-size cut-out. The format follows the extension (.png, .webp or .svg).
 #[tauri::command]
 pub async fn export_image(state: AppStateRef<'_>, id: u32, settings: Settings, path: String) -> Result<(), String> {
     let item = state.item(id)?;
-    blocking(move || save(&render(&item.full, &settings, 1.0), Path::new(&path))).await
+    blocking(move || save(&render(&item.full, &settings, 1.0, &item.edits()), Path::new(&path), &settings)).await
+}
+
+/// The preview traced to SVG, to show what an SVG export will look like.
+#[tauri::command]
+pub async fn trace_preview(state: AppStateRef<'_>, id: u32, settings: Settings) -> Result<String, String> {
+    let item = state.item(id)?;
+    blocking(move || {
+        let cut = item.preview.as_ref().unwrap_or(&item.full);
+        let scale = cut.width() as f32 / item.full.width() as f32;
+        vector::to_svg(&render(cut, &settings, scale, &item.edits()), settings.svg_colors)
+    })
+    .await
 }
 
 #[derive(Clone, Serialize)]
@@ -195,23 +223,8 @@ struct BatchProgress {
     output: String,
 }
 
-/// Images directly inside `dir` (not in subfolders), sorted by name.
-pub fn images_in(dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| format!("Could not read {}: {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-        })
-        .collect();
-    files.sort();
-    Ok(files)
-}
-
-/// Removes the background of every image in `input`, saving to `output` as `format` ("png" or "webp").
+/// Removes the background of every image in `input`, saving to `output` as `format` ("png", "webp" or
+/// "svg").
 /// Returns the number of images; progress arrives as `batch-progress` events.
 #[tauri::command]
 pub fn process_folder(
@@ -235,7 +248,7 @@ pub fn process_folder(
     let total = files.len();
     let (engine, cancel, running) = (Arc::clone(&state.engine), Arc::clone(&state.cancel), Arc::clone(&state.batch_running));
     cancel.store(false, Ordering::SeqCst);
-    let ext = if format == "webp" { "webp" } else { "png" };
+    let ext = extension(&format).unwrap_or("png");
     std::thread::spawn(move || {
         let out_dir = PathBuf::from(&output);
         let mut p = BatchProgress { done: 0, total, current: String::new(), failed: vec![], finished: false, cancelled: false, output };
@@ -253,10 +266,9 @@ pub fn process_folder(
             p.current = name.clone();
             let _ = app.emit("batch-progress", &p);
             let result = imaging::load(file).and_then(|img| {
-                let rgb = imaging::flatten_on_white(&img);
-                let cut = Cutout::new(&predict(&engine, &rgb)?, rgb);
+                let cut = cut_out(&engine, &img)?;
                 let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-                save(&render(&cut, &settings, 1.0), &out_dir.join(format!("{stem}.{ext}")))
+                save(&render(&cut, &settings, 1.0, &[]), &out_dir.join(format!("{stem}.{ext}")), &settings)
             });
             if let Err(e) = result {
                 p.failed.push(format!("{name}: {e}"));

@@ -4,6 +4,7 @@ use image::{RgbImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::imaging::{Planar, resize_area};
+use crate::touchup::{self, Stroke};
 
 /// The user's adjustments. Defaults leave the model's result untouched.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -20,11 +21,21 @@ pub struct Settings {
     /// Crop to the logo, then add `padding` transparent pixels on each side.
     pub trim: bool,
     pub padding: u32,
+    /// SVG export: the most colours to keep (0 = all of them).
+    pub svg_colors: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { clean_edges: true, remove_faint: 0.0, solidify: 0.0, feather: 0.0, trim: false, padding: 0 }
+        Self {
+            clean_edges: true,
+            remove_faint: 0.0,
+            solidify: 0.0,
+            feather: 0.0,
+            trim: false,
+            padding: 0,
+            svg_colors: 0,
+        }
     }
 }
 
@@ -91,12 +102,20 @@ fn to_u8(x: f32) -> u8 {
 }
 
 /// The final RGBA image. `scale` is this cut-out's size relative to the full image (< 1 for previews),
-/// so pixel-sized settings (feather, padding) look the same in the preview as in the export.
-pub fn render(cut: &Cutout, s: &Settings, scale: f32) -> RgbaImage {
+/// so pixel-sized settings (feather, padding) and touch-up strokes look the same in the preview as in
+/// the export.
+pub fn render(cut: &Cutout, s: &Settings, scale: f32, edits: &[Stroke]) -> RgbaImage {
     let (w, h) = (cut.width() as usize, cut.height() as usize);
     let lo = s.remove_faint.clamp(0.0, 0.5);
     let hi = (1.0 - s.solidify.clamp(0.0, 0.5)).max(lo + 0.01);
     let mut alpha: Vec<f32> = cut.alpha.iter().map(|&a| ((a - lo) / (hi - lo)).clamp(0.0, 1.0)).collect();
+    // Touch-up wins over the model and the sliders: kept areas become solid, removed ones empty.
+    let edit = touchup::mask(edits, w, h, scale);
+    if let Some(m) = &edit {
+        for (a, &m) in alpha.iter_mut().zip(m) {
+            *a = if m > 0.0 { *a + (1.0 - *a) * m } else { *a * (1.0 + m) };
+        }
+    }
     let sigma = s.feather * scale;
     if sigma > 0.05 {
         alpha = gaussian_blur(&alpha, w, h, sigma);
@@ -106,6 +125,15 @@ pub fn render(cut: &Cutout, s: &Settings, scale: f32) -> RgbaImage {
     let mut out = RgbaImage::new(w as u32, h as u32);
     for (i, (px, c)) in out.pixels_mut().zip(colours.pixels()).enumerate() {
         let a = to_u8(alpha[i]);
+        // Where the user kept something the model dropped, its cleaned colour means nothing: use the
+        // original pixel.
+        let mut c = *c;
+        if let Some(m) = edit.as_ref().map(|m| m[i]).filter(|&m| m > 0.0) {
+            let o = cut.original.get_pixel((i % w) as u32, (i / w) as u32);
+            for k in 0..3 {
+                c[k] = (c[k] as f32 + (o[k] as f32 - c[k] as f32) * m).round() as u8;
+            }
+        }
         // Fully transparent pixels get black: smaller files, no hidden colours.
         *px = if a == 0 { image::Rgba([0, 0, 0, 0]) } else { image::Rgba([c[0], c[1], c[2], a]) };
     }
@@ -171,7 +199,7 @@ mod tests {
     #[test]
     fn defaults_keep_the_model_result() {
         let c = cutout(vec![0.0, 0.5, 1.0, 0.002], 4, 1);
-        let out = render(&c, &Settings::default(), 1.0);
+        let out = render(&c, &Settings::default(), 1.0, &[]);
         let a: Vec<u8> = out.pixels().map(|p| p[3]).collect();
         assert_eq!(a, vec![0, 128, 255, 1]);
         assert_eq!(out.get_pixel(0, 0).0, [0, 0, 0, 0]); // transparent → black
@@ -182,7 +210,7 @@ mod tests {
     fn faint_and_solidify_stretch_alpha() {
         let c = cutout(vec![0.05, 0.5, 0.95], 3, 1);
         let s = Settings { remove_faint: 0.1, solidify: 0.1, ..Settings::default() };
-        let a: Vec<u8> = render(&c, &s, 1.0).pixels().map(|p| p[3]).collect();
+        let a: Vec<u8> = render(&c, &s, 1.0, &[]).pixels().map(|p| p[3]).collect();
         assert_eq!(a, vec![0, 128, 255]);
     }
 
@@ -190,7 +218,7 @@ mod tests {
     fn original_colours_when_clean_edges_is_off() {
         let c = cutout(vec![1.0], 1, 1);
         let s = Settings { clean_edges: false, ..Settings::default() };
-        assert_eq!(render(&c, &s, 1.0).get_pixel(0, 0).0, [90, 90, 90, 255]);
+        assert_eq!(render(&c, &s, 1.0, &[]).get_pixel(0, 0).0, [90, 90, 90, 255]);
     }
 
     #[test]
@@ -199,7 +227,7 @@ mod tests {
         alpha[3 * 10 + 4] = 1.0; // one opaque pixel at (4, 3)
         alpha[5 * 10 + 6] = 1.0; // and at (6, 5)
         let s = Settings { trim: true, padding: 2, ..Settings::default() };
-        let out = render(&cutout(alpha, 10, 8), &s, 1.0);
+        let out = render(&cutout(alpha, 10, 8), &s, 1.0, &[]);
         assert_eq!(out.dimensions(), (3 + 4, 3 + 4));
         assert_eq!(out.get_pixel(2, 2)[3], 255);
         assert_eq!(out.get_pixel(0, 0)[3], 0);
@@ -209,8 +237,24 @@ mod tests {
     fn feather_softens_a_hard_edge() {
         let alpha: Vec<f32> = (0..20).map(|x| if x < 10 { 0.0 } else { 1.0 }).collect();
         let s = Settings { feather: 2.0, ..Settings::default() };
-        let a: Vec<u8> = render(&cutout(alpha, 20, 1), &s, 1.0).pixels().map(|p| p[3]).collect();
+        let a: Vec<u8> = render(&cutout(alpha, 20, 1), &s, 1.0, &[]).pixels().map(|p| p[3]).collect();
         assert!(a[9] > 0 && a[10] < 255 && a[0] == 0 && a[19] == 255, "{a:?}");
+    }
+
+    #[test]
+    fn touch_up_keeps_and_removes() {
+        // The model kept the left half only.
+        let alpha: Vec<f32> = (0..20 * 10).map(|i| if i % 20 < 10 { 1.0 } else { 0.0 }).collect();
+        let keep = Stroke { keep: true, radius: 2.0, points: vec![[15.0, 5.0]] };
+        let remove = Stroke { keep: false, radius: 2.0, points: vec![[5.0, 5.0]] };
+        let out = render(&cutout(alpha, 20, 10), &Settings::default(), 1.0, &[keep, remove]);
+        // Kept: solid, with the original colour (the model's colour is meaningless there).
+        assert_eq!(out.get_pixel(15, 5).0, [90, 90, 90, 255]);
+        // Removed: empty.
+        assert_eq!(out.get_pixel(5, 5)[3], 0);
+        // Untouched pixels keep the model's result.
+        assert_eq!(out.get_pixel(1, 1).0, [200, 10, 10, 255]);
+        assert_eq!(out.get_pixel(18, 1)[3], 0);
     }
 
     #[test]

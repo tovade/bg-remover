@@ -354,6 +354,37 @@ canvas.layer {
   image-rendering: pixelated;
 }
 
+/* Touch-up: the painting surface, and a ring the size of the brush in place of the pointer. */
+canvas.layer.paint {
+  cursor: none;
+  touch-action: none;
+  image-rendering: auto;
+}
+
+.brush-cursor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid #fff;
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.brush-cursor.keep {
+  border-color: var(--cyan);
+}
+
+.brush-cursor.remove {
+  border-color: #e23636;
+}
+
+.head-actions {
+  display: flex;
+  gap: 12px;
+}
+
 .backdrop.checker {
   background: conic-gradient(var(--checker-b) 25%, var(--checker-a) 0 50%, var(--checker-b) 0 75%, var(--checker-a) 0)
     0 0 / 16px 16px;
@@ -597,6 +628,22 @@ canvas.layer {
   font-variant-numeric: tabular-nums;
 }
 
+.control select {
+  display: block;
+  width: 100%;
+  margin: 4px 0 2px;
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 4px 6px;
+}
+
+.save .control {
+  margin: 0 0 10px;
+}
+
 .control input[type="range"] {
   width: 100%;
   margin: 4px 0 2px;
@@ -722,6 +769,13 @@ canvas.layer {
   border-bottom: none;
 }
 
+/* The fast setting, under the processor choices. */
+.modal > .choice {
+  margin-top: 6px;
+  border-top: 1px solid var(--rule);
+  border-bottom: none;
+}
+
 .engine-line {
   margin-top: 12px;
   padding: 10px 12px;
@@ -794,4 +848,8 @@ canvas.layer {
   .app {
     grid-template-columns: 180px 1fr 248px;
   }
+}
+
+.segmented + .hint {
+  margin-top: 8px;
 }
