@@ -3,6 +3,7 @@
     uv run python scripts/evaluate.py --method baseline --set data/eval/smoke
     uv run python scripts/evaluate.py --method baseline --set data/eval/smoke --save-preds
     uv run python scripts/evaluate.py --method runs/train/<run> --set data/eval/real_composite
+    uv run python scripts/evaluate.py --method ../models/logo_matting.onnx --set data/eval/real_composite_v2
 
 Writes report.md, report.json (and predicted RGBA PNGs with --save-preds) to
 runs/eval/<method>__<set>__<timestamp>/.
@@ -109,13 +110,15 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=Path("runs/eval"))
     ap.add_argument("--save-preds", action="store_true",
                     help="save predicted cut-outs as RGBA PNGs, plus an overview.png contact sheet")
+    ap.add_argument("--max-side", type=int, help="trained models: long side to run at (default 1024)")
+    ap.add_argument("--tag", default="", help="added to the run folder's name, e.g. 'ms512'")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")  # the tables use ↓ ↑: Windows consoles default to cp1252
 
-    method = get_method(args.method)
+    method = get_method(args.method, max_side=args.max_side)
     items = load_manifest(args.eval_set)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    label = method_label(args.method)
+    label = method_label(args.method) + (f"_{args.tag}" if args.tag else "")
     run_dir = args.out / f"{label}__{args.eval_set.name}__{stamp}"
     (run_dir / "preds").mkdir(parents=True, exist_ok=True) if args.save_preds else run_dir.mkdir(parents=True)
 

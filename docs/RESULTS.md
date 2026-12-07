@@ -179,6 +179,59 @@ low_contrast 6.1, bg_inside 31.6; IoU 0.924).
   rule, where every background-coloured part was opaque, so they fill letter counters that share the
   background colour. Training on data with the new rule should fix most of this.
 
+## Phase 4: ONNX export (`regnety016_unet` → model v0.1.0), 2026-12-07
+
+```powershell
+uv run python scripts/export_onnx.py --run runs/train/regnety016_unet --version 0.1.0
+uv run python scripts/evaluate.py --method ../models/logo_matting_int8.onnx --set data/eval/real_composite_v2
+```
+
+**Quality on v2 (781 items)**, ONNX Runtime 1.32 on the CPU, Python reference pre/post-processing:
+
+| file | size | MAE↓ | IoU↑ | BoundF↑ | Holes↑ | EdgeComp↓ | low_contrast MAE |
+|---|---|---|---|---|---|---|---|
+| PyTorch (reference) | – | 5.5 | 0.941 | 0.953 | 0.912 | 8.8 | 5.5 |
+| `logo_matting.onnx` (fp32) | 59 MB | 5.5 | 0.941 | 0.953 | 0.911 | 8.8 | 5.7 |
+| `logo_matting_fp16.onnx` | 30 MB | 5.5 | 0.941 | 0.953 | 0.911 | 8.8 | 5.6 |
+| `logo_matting_int8.onnx` (Percentile calibration) | 16 MB | 5.6 | 0.942 | 0.954 | 0.909 | 9.1 | 5.8 |
+| int8, MinMax calibration (first try, discarded) | 16 MB | 11.7 | 0.922 | 0.931 | 0.916 | 9.6 | 17.2 |
+| PyTorch at `max_side` 512 instead of 1024 | – | 7.5 | 0.922 | 0.943 | 0.887 | 13.3 | 7.0 |
+
+- **The fp32 export is exact:** max difference to PyTorch 5·10⁻⁶ at five sizes, odd ones included
+  (the padding to ×32 is inside the graph). DirectML gives the same output as the CPU (golden check
+  max 0.0001).
+- **fp16 and int8 cost nothing measurable.**
+- **int8 needs Percentile calibration.** With MinMax, a few extreme activations stretch the 8-bit ranges.
+  Error doubles, low-contrast logos lose their edges (17.2 vs 5.7). Keeping the sensitive layers in fp32
+  did not fix it (14.2 on a 75-item subset); Percentile (99.99 %) did (5.6). Calibration uses generated
+  images from *training* logos, never the eval set.
+- **Calibration memory:** ONNX Runtime keeps every layer's output for all calibration images at once,
+  ~0.9 GB per 512² image: 64 images needed ~60 GB (filled the pagefile). The export now calibrates
+  2 images at a time (`CalibStridedMinMax`, which despite its name works for every method).
+- **1024 stays the default inference size:** 512 + bilinear upscaling costs 2 MAE points (7.5 vs 5.5).
+
+**Speed**, median ms per image through the app's own ONNX Runtime (`ort` 2.0.0-rc.15,
+`cargo run --release --example bench` in `app/src-tauri`), idle machine, RTX 5070 Laptop (100 W TGP),
+input and output copies included. The app runs at ≤ 1024 on the long side, so 2048² is for reference.
+
+| file | DirectML 512² | DirectML 1024² | DirectML 2048² | CPU 512² | CPU 1024² | CPU 2048² |
+|---|---|---|---|---|---|---|
+| fp32 (59 MB) | 62 | 160 | 600 | 73 | 277 | 1237 |
+| fp16 (30 MB) | 92 | **119** | 254 | 102 | 390 | 1715 |
+| int8 (16 MB) | **44** | 132 | 540 | **50** | **194** | 833 |
+| *PyTorch + CUDA, fp32 / bf16 (not shippable)* | *26 / 25* | *77 / 53* | *293 / 199* | | | |
+
+- **DirectML is ~2× slower than CUDA** on this GPU (fp32 160 vs 77 ms at 1024²). That is normal for
+  DirectML on NVIDIA. The setup is not to blame: every heavy op runs on the GPU (ONNX Runtime's node
+  placement log: only the size arithmetic for padding/upsampling falls back to the CPU), and a fixed-size
+  export is no faster (146 vs 143 ms).
+- The laptop also has an Intel GPU. Asking DirectML for the high-performance adapter made no difference
+  here (Windows already picked the RTX), but the app should ask for it anyway: on other laptops the
+  first adapter is the integrated one.
+- **The CPU is not far behind:** int8 on the CPU (194 ms) is within 1.6× of the best GPU time (119 ms).
+- fp16 has a fixed overhead (92 ms already at 512²): it only wins at 1024² and up.
+- `ms` in the CPU evaluation tables above was measured with another heavy job running: ignore it.
+
 ## Real eval set (hand-labelled)
 
 Not collected yet. 60 L3D logos are downloaded to `ml/data/sources/l3d_sample/` as a start.

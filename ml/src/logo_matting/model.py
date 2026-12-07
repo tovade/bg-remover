@@ -68,9 +68,9 @@ class MattingNet(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h, w = x.shape[-2:]
-        ph, pw = (-h) % 32, (-w) % 32
-        if ph or pw:
-            x = F.pad(x, (0, pw, 0, ph), mode="replicate")
+        # Always pad (by 0 when already a multiple of 32): no branch on the size, so the ONNX export
+        # keeps H and W dynamic.
+        x = F.pad(x, (0, (-w) % 32, 0, (-h) % 32), mode="replicate")
         feats = self.unet((x - self.mean) / self.std)
         out = torch.sigmoid(self.head(torch.cat([feats, x], dim=1)))
         return out[..., :h, :w]

@@ -23,6 +23,9 @@ ml/runs/
 ml/checkpoints/
 models/*
 !models/.gitkeep
+!models/MODEL_SPEC.md
+!models/manifest.json
+!models/golden/
 *.pt
 *.pth
 *.ckpt

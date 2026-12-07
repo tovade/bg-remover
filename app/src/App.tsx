@@ -9,6 +9,8 @@ type EngineStatus = {
   modelPath: string;
   modelFound: boolean;
   provider: "DirectML" | "Cpu" | null;
+  modelVersion: string | null;
+  precision: string | null;
   inputs: string[];
   outputs: string[];
   error: string | null;
@@ -48,6 +50,11 @@ export default function App() {
             </dd>
             {status.provider && (
               <>
+                <dt>Model version</dt>
+                <dd>
+                  {status.modelVersion ?? "unknown"}
+                  {status.precision && <span className="muted"> ({status.precision})</span>}
+                </dd>
                 <dt>Running on</dt>
                 <dd className="good">{status.provider === "Cpu" ? "CPU" : "GPU (DirectML)"}</dd>
                 <dt>Inputs / outputs</dt>

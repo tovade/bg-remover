@@ -106,7 +106,7 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
 ## Phase 3: Model + training
 
 - **Parameter budget: ≤ 15 M total.** At that size: ~60 MB FP32 / ~30 MB FP16 / ~15 MB INT8 on disk;
-  roughly 20–50 ms per 1024² logo on the RTX 5070 and ~0.6–1.5 s on a laptop CPU (estimates, measured in Phase 4).
+  measured in Phase 4 (14.5 M model, 1024²): 119 ms on the RTX 5070 Laptop (DirectML, fp16), 194 ms on its CPU (int8).
 - **Architecture v1:** U-Net with a pretrained `timm` encoder. Candidates within budget:
   - MobileNetV3-Large U-Net (6.7 M): fast baseline, leaves ~8 M for a refiner
   - EfficientNet-B2 / B3 U-Net (9.5 M / 12.6 M): stronger features for textured/photo backgrounds
@@ -184,12 +184,22 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
 
 ## Phase 4: Export + optimisation
 
-- ONNX export (dynamic H/W, opset 17+). **Parity test:** PyTorch vs ONNX output max-diff < 1e-3.
-- FP16 variant for GPU, INT8 (static, calibrated on the eval set) for CPU. Check quality loss against the eval set.
-- Benchmark CPU / DirectML / CUDA at 512, 1024 and 2048. Pick the default inference resolution.
-- Large images: infer at ≤1024 on the long side, then upsample α guided by the full-res image (or use tiling).
-- Write `models/MODEL_SPEC.md`: input normalisation, padding to a multiple of 32, output meaning. **This is
-  the contract the app implements**, plus golden input/output test images.
+Started 2026-12-07 with the 15 M model (v0.1.0). A later model is a re-export with a new `--version`;
+the app needs no changes while the contract (`logo-matting/1`) holds.
+
+- [x] ONNX export (`scripts/export_onnx.py`): dynamic H/W, opset 18, one self-contained file, version and
+  contract in the metadata. **Parity:** max diff to PyTorch 5·10⁻⁶ (limit 1e-3).
+- [x] FP16 variant for GPU, INT8 (static, QDQ, Percentile calibration on generated *training* images) for
+  CPU. Both score within 0.1 MAE of fp32 on v2 (`docs/RESULTS.md`).
+- [x] Default inference size 1024 (512 costs 2 MAE points).
+- [x] **Benchmark** DirectML / CPU at 512, 1024 and 2048 (`cargo run --release --example bench` in
+  `app/src-tauri`). **Decision (2026-12-07): ship fp16 + int8 (46 MB):** fp16 on DirectML (119 ms at
+  1024²), int8 on the CPU fallback (194 ms). The app loads the right one and asks DirectML for the
+  high-performance GPU. CUDA is not a shipping path, so it was only measured through PyTorch, for reference.
+- [ ] Large images: bilinear upscaling of the 1024 result for now (in the spec). Guided upsampling only if
+  real large logos show soft edges.
+- [x] `models/MODEL_SPEC.md`: the contract, pre/post-processing, golden tests (`models/golden/`, checked by
+  the bench in both runtimes). The app reads the model version and refuses another contract.
 
 **Done when:** a `logo_matting_v1.onnx` (+ fp16/int8) with a spec, golden tests and benchmark numbers.
 
@@ -201,9 +211,24 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
 - Export PNG (and WebP). Remember last-used settings.
 - Inference in a background thread/worker, GPU with automatic CPU fallback (already in
   `app/src-tauri/src/inference.rs`), progress for batches.
-- Bundle the model and `DirectML.dll` via `bundle.resources` in `tauri.conf.json` (the release build reads
-  `resources/models/logo_matting.onnx`).
+- Bundle the models and `DirectML.dll` via `bundle.resources` in `tauri.conf.json` (the release build reads
+  `resources/models/logo_matting_fp16.onnx` and `logo_matting_int8.onnx`).
 - Golden-image tests check the app's pre/post-processing matches Python exactly.
+- **Settings page: choose the processor.** A list of the PC's graphics adapters plus two fixed choices:
+  - *Automatic* (default): the high-performance GPU through DirectML (fp16), CPU (int8) if that fails.
+    This is what the app does today.
+  - *One specific GPU*: for PCs where Windows picks the wrong one (laptops with integrated + discrete GPU,
+    desktops with two cards, an eGPU).
+  - *CPU only*: for a GPU that misbehaves or is busy (gaming, video), and for checking a GPU problem.
+
+  How: enumerate adapters with DXGI (`IDXGIFactory1::EnumAdapters1`, `windows` crate). DirectML's
+  `device_id` is that list's index, so the choice maps to `ep::DirectML::with_device_id(i)`. Skip software
+  adapters (Microsoft Basic Render Driver). Show each adapter's name and dedicated VRAM. Store the
+  adapter's name + LUID, not the index, because the order can change when drivers or hardware change.
+  If the saved adapter is gone, fall back to Automatic and say so. Applying a choice reloads the engine
+  (a new ONNX session, ~1 s) and shows which device and model file are in use (`EngineStatus` already
+  reports provider, file and model version). Optional: a "Test speed" button that times one 1024² image
+  on the chosen device.
 
 **Done when:** you can drop in 50 real logos and get usable transparent PNGs without leaving the app.
 

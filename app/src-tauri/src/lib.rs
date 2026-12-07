@@ -3,22 +3,24 @@ mod inference;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use inference::{Engine, EngineStatus, MODEL_FILE};
+use inference::{Engine, EngineStatus};
 use tauri::Manager;
 
-/// Where the ONNX model lives. `LOGO_MODEL_PATH` overrides everything.
-/// Debug builds read the repo's `models/` folder; release builds read the bundled resources.
-fn model_path(app: &tauri::App) -> PathBuf {
+/// The engine with the model files. `LOGO_MODEL_PATH` (one .onnx file, used on GPU and CPU) overrides
+/// everything. Debug builds read the repo's `models/` folder; release builds read the bundled resources.
+fn engine(app: &tauri::App) -> ort::Result<Engine> {
     if let Ok(p) = std::env::var("LOGO_MODEL_PATH") {
-        return PathBuf::from(p);
+        return Engine::with_files(PathBuf::from(&p), PathBuf::from(p));
     }
-    if cfg!(debug_assertions) {
-        return PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models").join(MODEL_FILE);
-    }
-    app.path()
-        .resource_dir()
-        .map(|d| d.join("models").join(MODEL_FILE))
-        .unwrap_or_else(|_| PathBuf::from(MODEL_FILE))
+    let dir = if cfg!(debug_assertions) {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models")
+    } else {
+        app.path()
+            .resource_dir()
+            .map(|d| d.join("models"))
+            .unwrap_or_else(|_| PathBuf::from("models"))
+    };
+    Engine::new(&dir)
 }
 
 #[tauri::command]
@@ -34,7 +36,7 @@ async fn engine_status(engine: tauri::State<'_, Arc<Engine>>) -> Result<EngineSt
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let engine = Engine::new(model_path(app))?;
+            let engine = engine(app)?;
             app.manage(Arc::new(engine));
             Ok(())
         })

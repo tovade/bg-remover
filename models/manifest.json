@@ -1,0 +1,41 @@
+{
+ "model_version": "0.1.0",
+ "contract": "logo-matting/1",
+ "source_run": "regnety016_unet",
+ "train_step": 40000,
+ "encoder": "tu-regnety_016",
+ "params": 14512218,
+ "git": "e022c96+dirty",
+ "exported": "2026-12-07T10:37:57Z",
+ "max_side": 1024,
+ "files": {
+  "fp32": {
+   "file": "logo_matting.onnx",
+   "bytes": 59360411,
+   "sha256": "2b239bd614eed7948bf21b03a89d09566b525f03ee17a09a39bfad8bedad5237"
+  },
+  "fp16": {
+   "file": "logo_matting_fp16.onnx",
+   "bytes": 30391411,
+   "sha256": "07cf4f747d1bc1bf697c3a135b6cd5ec82871b8aab059fd008ab1b6b30749b71"
+  },
+  "int8": {
+   "file": "logo_matting_int8.onnx",
+   "bytes": 16405136,
+   "sha256": "2dbf657646fc3a86a1299c32fb77a88a7e023018151e054f3b1babc7d85ee305"
+  }
+ },
+ "parity_fp32_vs_pytorch_max_abs": {
+  "512x512": 3.5762786865234375e-06,
+  "333x517": 3.6656856536865234e-06,
+  "64x1000": 3.516674041748047e-06,
+  "1024x768": 4.76837158203125e-06,
+  "37x41": 2.384185791015625e-06
+ },
+ "quality": {
+  "int8_vs_fp32": {
+   "alpha_mean_x1000": 1.6241331100463867,
+   "alpha_max": 0.9999082088470459
+  }
+ }
+}

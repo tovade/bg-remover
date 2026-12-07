@@ -1,7 +1,7 @@
 """Background-removal methods that the evaluation can run, by name.
 
 A method takes RGB (H, W, 3) float32 in [0, 1] and returns (alpha (H, W), foreground RGB (H, W, 3)).
-Trained models: pass a checkpoint (.pt) or a training run folder as the method name.
+Trained models: pass a checkpoint (.pt), a training run folder or an exported .onnx file as the method name.
 """
 
 from __future__ import annotations
@@ -32,18 +32,25 @@ METHODS: dict[str, Method] = {
 }
 
 
-def get_method(name: str) -> Method:
-    """A built-in method by name, or a trained model: a checkpoint (.pt) or a training run folder."""
+def get_method(name: str, max_side: int | None = None) -> Method:
+    """A built-in method by name, or a trained model: a checkpoint (.pt), a training run folder or an
+    exported .onnx file (run on the CPU). ``max_side``: the long side models run at (default 1024)."""
     if name in METHODS:
         return METHODS[name]
     path = Path(name)
     if path.is_dir():
         path = path / "model.pt"
+    kwargs = {"max_side": max_side} if max_side else {}
     if path.suffix == ".pt" and path.is_file():
         from .infer import load_predictor
 
-        return load_predictor(path)
-    raise SystemExit(f"Unknown method {name!r}. Available: {', '.join(METHODS)}, or a checkpoint / run folder")
+        return load_predictor(path, **kwargs)
+    if path.suffix == ".onnx" and path.is_file():
+        from .onnx_infer import OnnxPredictor
+
+        return OnnxPredictor(path, **kwargs)
+    raise SystemExit(f"Unknown method {name!r}. Available: {', '.join(METHODS)}, a checkpoint / run folder, "
+                     "or an .onnx file")
 
 
 def method_label(name: str) -> str:
@@ -51,4 +58,6 @@ def method_label(name: str) -> str:
     if name in METHODS:
         return name
     path = Path(name)
+    if path.suffix == ".onnx":
+        return path.stem
     return (path.parent.name if path.suffix == ".pt" else path.name) or "model"
