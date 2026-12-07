@@ -137,9 +137,47 @@ uv run python scripts/evaluate.py --method baseline --set data/eval/real_composi
 | bg_inside | 118 | 36.6 | 32.1 | 0.95 | 0.798 | 0.691 | 0.922 | 15.1 |
 | **all** | 781 | 52.9 | 42.7 | 0.74 | 0.793 | 0.789 | 0.839 | 16.7 |
 
-### 15 M vs 25 M
+### 15 M vs 25 M, 2026-12-07
 
-To be filled in when the 25 M run finishes (both scored on this set).
+Same data (860 training logos, 343 photos, generated before the bg_inside fix), same 40k-step schedule,
+batch 8 × 512². Only the encoder differs: RegNetY-016 (14.5 M) vs RegNetY-032 (24.2 M). Step time 217 vs
+311 ms (~2.6 h vs ~3.5 h on the RTX 5070 Laptop). Commit 480f40e.
+
+`regnety016_unet` (14.5 M):
+
+| category | n | MAE↓ | MSE↓ | Grad↓ | IoU↑ | BoundF↑ | Holes↑ | EdgeComp↓ | ms |
+|---|---|---|---|---|---|---|---|---|---|
+| flat | 243 | 2.5 | 1.1 | 0.05 | 0.973 | 0.987 | 0.941 | 6.6 | 32 |
+| gradient | 140 | 2.5 | 1.2 | 0.04 | 0.961 | 0.982 | 0.911 | 7.0 | 29 |
+| textured | 140 | 4.1 | 2.1 | 0.10 | 0.935 | 0.950 | 0.960 | 8.5 | 27 |
+| low_contrast | 140 | 5.5 | 2.9 | 0.09 | 0.916 | 0.962 | 0.922 | 10.0 | 27 |
+| bg_inside | 118 | 17.0 | 15.0 | 0.39 | 0.889 | 0.840 | 0.704 | 14.4 | 28 |
+| **all** | 781 | **5.5** | 3.7 | 0.12 | 0.941 | 0.953 | 0.912 | 8.8 | 29 |
+
+`regnety032_unet` (24.2 M):
+
+| category | n | MAE↓ | MSE↓ | Grad↓ | IoU↑ | BoundF↑ | Holes↑ | EdgeComp↓ | ms |
+|---|---|---|---|---|---|---|---|---|---|
+| flat | 243 | 3.1 | 1.7 | 0.06 | 0.964 | 0.977 | 0.942 | 7.0 | 34 |
+| gradient | 140 | 2.5 | 1.2 | 0.04 | 0.962 | 0.978 | 0.915 | 6.9 | 30 |
+| textured | 140 | 4.3 | 2.4 | 0.10 | 0.937 | 0.957 | 0.942 | 8.4 | 27 |
+| low_contrast | 140 | 6.4 | 3.8 | 0.10 | 0.910 | 0.954 | 0.923 | 10.2 | 28 |
+| bg_inside | 118 | 17.7 | 15.7 | 0.40 | 0.886 | 0.835 | 0.703 | 14.3 | 28 |
+| **all** | 781 | **6.0** | 4.2 | 0.12 | 0.937 | 0.948 | 0.909 | 8.9 | 30 |
+
+On v1 (700 items) the 25 M scores MAE 7.0 vs 6.3 for the 15 M (flat 3.3, gradient 2.5, textured 4.3,
+low_contrast 6.1, bg_inside 31.6; IoU 0.924).
+
+**Findings:**
+- **The 25 M is not better: it is ~9% worse overall** (MAE 6.0 vs 5.5 on v2, 7.0 vs 6.3 on v1), level on
+  gradient/textured, worse on flat and low_contrast. Its training-time validation matched the 15 M at every
+  checkpoint from 12k steps on (held-out logos MAE 2.8 at the end, gap +0.9 vs +0.7). With 860 logos, extra
+  capacity goes into fitting the training logos, not into generalising. **Size is not the bottleneck at this
+  amount of data.**
+- v2 roughly halves the bg_inside error compared to v1 (17 vs 29), because unsolvable items are gone. The
+  remaining weak spot is Holes on bg_inside (0.70, baseline 0.92): both models were trained under the old
+  rule, where every background-coloured part was opaque, so they fill letter counters that share the
+  background colour. Training on data with the new rule should fix most of this.
 
 ## Real eval set (hand-labelled)
 

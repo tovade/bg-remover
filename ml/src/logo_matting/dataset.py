@@ -66,6 +66,8 @@ class LogoMattingDataset(Dataset):
         bg_dirs: folders of photos used for half of the "textured" backgrounds (split like logos).
         font_dirs: folders of .ttf/.otf fonts for procedural wordmarks (default: Pillow's own font).
         deterministic: same item for the same index every time (use for validation).
+        cache_size: decoded logos kept per worker process (≈0.6 MB each at 512 px). With 8 workers,
+            600 is ≈3 GB in total; without a cap, 2,500+ logos would need ≈15 GB.
     """
 
     def __init__(
@@ -80,6 +82,7 @@ class LogoMattingDataset(Dataset):
         weights: dict[str, float] | None = None,
         deterministic: bool = False,
         seed: int = 0,
+        cache_size: int = 600,
     ):
         self.logos = find_logos(logo_dirs, split)
         self.bg_images = find_images(bg_dirs, split)
@@ -94,11 +97,14 @@ class LogoMattingDataset(Dataset):
         self.deterministic = deterministic
         self.seed = seed
         self.split = split
-        # Decoded logos, per worker process. ≈1 MB each at 512 px: hundreds fit easily.
+        # Decoded logos, per worker process, oldest dropped first beyond cache_size.
         self._cache: dict[Path, np.ndarray] = {}
+        self.cache_size = cache_size
 
     def _logo(self, path: Path) -> tuple[np.ndarray, np.ndarray]:
         if path not in self._cache:
+            if len(self._cache) >= self.cache_size:
+                del self._cache[next(iter(self._cache))]  # dicts keep insertion order: oldest first
             # A logo is never placed larger than the canvas: no need to keep more pixels.
             self._cache[path] = synth.load_logo_rgba8(path, max_side=self.size)
         return synth.split_rgba8(self._cache[path])

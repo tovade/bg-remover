@@ -166,3 +166,10 @@ def test_procedural_bg_inside_keeps_only_enclosed_text():
         assert (same & (s.alpha > 0.99)).any()
         border = np.concatenate([s.alpha[0], s.alpha[-1], s.alpha[:, 0], s.alpha[:, -1]])
         assert border.max() < 0.5
+
+
+def test_logo_cache_is_capped(logo_dir):
+    ds = LogoMattingDataset([logo_dir], size=96, length=200, cache_size=5)
+    for i in range(60):
+        ds.sample(i)
+    assert 0 < len(ds._cache) <= 5

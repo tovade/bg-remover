@@ -145,7 +145,7 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
 - [x] `scripts/train.py`: bf16, channels_last, AdamW + warmup/cosine, EMA 0.999, resume, TensorBoard.
   Validates on generated images from training logos vs held-out logos: a growing gap means memorising.
 - [x] `scripts/evaluate.py --method runs/train/<run>` evaluates a trained model.
-- [ ] **15 M vs 25 M** on identical data and schedule (40k steps, batch 8 × 512², ~3 h and ~5 h). Same family
+- [x] **15 M vs 25 M** on identical data and schedule (40k steps, batch 8 × 512², ~2.6 h and ~3.5 h). Same family
   and decoder, so size is the only difference:
 
   | Config | Encoder (ImageNet weights) | Params |
@@ -153,8 +153,9 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
   | `regnety016_unet` | RegNetY-016 (`tv2_in1k`, BSD-3) | 14.5 M |
   | `regnety032_unet` | RegNetY-032 (`ra_in1k`, Apache-2.0) | 24.2 M |
 
-  Results go in `docs/RESULTS.md`. The 25 M model is over the shipping budget on purpose: it measures what
-  extra capacity buys.
+  The 25 M model is over the shipping budget on purpose: it measures what extra capacity buys.
+  **Result (2026-12-07, `docs/RESULTS.md`): nothing.** On the v2 test set the 15 M scores MAE 5.5 and the
+  25 M scores 6.0. On 860 logos, more capacity only fits the training logos more closely.
 - [ ] **Next: 35 M model on ~2,000 photos (overnight run, planned for 2026-12-07).**
   1. *Started 2026-12-07 00:40:* ~3,000 logos and ~2,000 photos, downloaded into separate folders
      (`wikimedia_pd_textlogo_3k`, `wikimedia_cc0_photos_2k`, each starting as a copy of the current set) so
@@ -169,9 +170,13 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
      RegNetY-064 U-Net, **35.2 M** params (`ra3_in1k`, Apache-2.0), same decoder and 40k-step schedule. Step time
      not measured yet: expect ~4–6 h. If the 25 M run's curves are still falling at the end, raise to 60k steps.
      **Alternative: 45 M** (RegNetY-080 U-Net, 45.7 M) if the 25 M clearly beats the 15 M (say ≥ 15% lower MAE).
-     The 25 M step time (~260 ms vs 220 ms for 15 M) suggests ~4–5 h for 45 M; measure step time and VRAM first.
-  4. If the night has room (~2.5 h more): also train `configs/regnety016_unet_3k.yaml` (the 15 M on the new data).
-     Without it, a better 35 M result can't be pinned on size vs on more photos.
+     **Not met:** the 25 M was 9% *worse* (see above), so the rule says no 45 M. Measured step times: 217 ms
+     (15 M) and 311 ms (25 M); a 45 M would be roughly 450–500 ms (~5–5.5 h), if it fits in 8 GB at batch 8.
+  4. **Now the most important run:** `configs/regnety016_unet_3k.yaml`, the 15 M on the new data (~2.6 h).
+     It answers whether more logos/photos help where more parameters didn't, and it is a shippable size.
+     It was not run on the night of 2026-12-06: the photo download was not done by 04:15.
+     Suggested order for the night of 2026-12-07: 15 M on the new data first, then the 35 M on the same data
+     (or skip the 35 M if the 15 M result already shows the data was the bottleneck).
   5. Evaluate on `data/eval/real_composite_v2` (all runs, the 15 M and 25 M included, are scored on it), and add the
      row to `docs/RESULTS.md`.
   Risk: a 35–45 M model may start memorising logos. The train-vs-held-out gap in the validation log shows it
