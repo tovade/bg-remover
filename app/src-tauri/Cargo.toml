@@ -23,9 +23,14 @@ serde_json = "1"
 # ONNX Runtime. Prebuilt binaries are downloaded at build time; DirectML = GPU on any DX12 card.
 ort = { version = "=2.0.0-rc.15", features = ["directml"] }
 
-[dev-dependencies]
-# Reads the golden PNGs (8-bit inputs, 16-bit expected outputs) in the benchmark and tests.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Decoding and encoding. PNG also reads the golden test images (16-bit).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+
+# Lists the graphics adapters (Settings → Processor): same version Tauri already uses.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Foundation"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

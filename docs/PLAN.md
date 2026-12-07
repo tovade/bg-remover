@@ -205,16 +205,26 @@ the app needs no changes while the contract (`logo-matting/1`) holds.
 
 ## Phase 5: Desktop app MVP
 
-- Open file / drag-and-drop / paste from clipboard. Batch-process a folder.
-- Before/after view on a checkerboard, plus a toggle to preview on a custom background colour.
-- Post-processing controls: alpha threshold / feather, edge decontamination on/off, trim to content + padding.
-- Export PNG (and WebP). Remember last-used settings.
-- Inference in a background thread/worker, GPU with automatic CPU fallback (already in
-  `app/src-tauri/src/inference.rs`), progress for batches.
-- Bundle the models and `DirectML.dll` via `bundle.resources` in `tauri.conf.json` (the release build reads
-  `resources/models/logo_matting_fp16.onnx` and `logo_matting_int8.onnx`).
-- Golden-image tests check the app's pre/post-processing matches Python exactly.
-- **Settings page: choose the processor.** A list of the PC's graphics adapters plus two fixed choices:
+Built 2026-12-07 on model v0.1.0. The retrained model drops in with `export_onnx.py --version`; the app
+needs no change while the contract holds.
+
+- [x] Open files / drag-and-drop / paste from the clipboard. Batch-process a folder (top level only, into
+  `<folder>\transparent` by default, failures listed, can be stopped).
+- [x] Result / Compare (draggable split) / Original views; transparent, white, black or your own background.
+- [x] Post-processing (`postprocess.rs`): remove faint pixels, solidify, feather, clean edge colours (the
+  model's straight foreground), trim to the logo + margin. Previews render at ≤ 1600 px, saves at full size.
+- [x] Export PNG or lossless WebP. Settings, view, background, format and processor are remembered.
+- [x] Inference off the UI thread; GPU with automatic CPU fallback; progress events for batches.
+- [x] Bundle the models and `DirectML.dll` via `bundle.resources` in `tauri.conf.json` (installed next to the
+  exe: `models/logo_matting_fp16.onnx`, `models/logo_matting_int8.onnx`, `DirectML.dll`). `npm run tauri
+  build` makes the NSIS (52 MB) and MSI (57 MB) installers; the release build was checked by hand.
+- [x] Golden-image test (`app/src-tauri/tests/golden.rs`): the Rust pre/post-processing matches Python
+  (max alpha diff 0.002 on all six cases).
+- [x] **Settings page: choose the processor** (as designed below). Checked on this laptop: Automatic → RTX 5070,
+  Intel graphics (fp16) and CPU only (int8) each load and run.
+- [ ] Try it on 50 real logos (the "done when" below).
+
+Design of the processor choice: a list of the PC's graphics adapters plus two fixed choices:
   - *Automatic* (default): the high-performance GPU through DirectML (fp16), CPU (int8) if that fails.
     This is what the app does today.
   - *One specific GPU*: for PCs where Windows picks the wrong one (laptops with integrated + discrete GPU,
@@ -238,6 +248,8 @@ the app needs no changes while the contract (`logo-matting/1`) holds.
 - Manual touch-up brush (keep/remove) for the occasional failure.
 - Windows installer (MSI/NSIS), app icon, auto-update. Model versioning (the app knows which model it ships).
 - Optional CLI mode for scripting.
+- Maybe: fixed-size fp16 sessions on DirectML for ~4× faster inference (27 vs 111 ms at 1024²). Needs
+  padding to a few sizes, which must be checked on v2 first (`docs/RESULTS.md`, "fp16 on DirectML").
 
 ## Phase 7 (stretch): Improvement loop
 

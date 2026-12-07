@@ -1,9 +1,16 @@
-mod inference;
+pub mod gpu;
+pub mod imaging;
+pub mod inference;
+pub mod pipeline;
+pub mod postprocess;
+
+mod commands;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use inference::{Engine, EngineStatus};
+use commands::AppState;
+use inference::Engine;
 use tauri::Manager;
 
 /// The engine with the model files. `LOGO_MODEL_PATH` (one .onnx file, used on GPU and CPU) overrides
@@ -13,34 +20,38 @@ fn engine(app: &tauri::App) -> ort::Result<Engine> {
         return Engine::with_files(PathBuf::from(&p), PathBuf::from(p));
     }
     let dir = if cfg!(debug_assertions) {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models")
+        // app/src-tauri → repo root, spelled without ".." so the path reads cleanly in Settings.
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        manifest.ancestors().nth(2).unwrap_or(&manifest).join("models")
     } else {
-        app.path()
-            .resource_dir()
-            .map(|d| d.join("models"))
-            .unwrap_or_else(|_| PathBuf::from("models"))
+        app.path().resource_dir().map(|d| d.join("models")).unwrap_or_else(|_| PathBuf::from("models"))
     };
     Engine::new(&dir)
-}
-
-#[tauri::command]
-async fn engine_status(engine: tauri::State<'_, Arc<Engine>>) -> Result<EngineStatus, String> {
-    let engine = Arc::clone(&engine);
-    // Loading a model can take a moment: keep it off the async runtime.
-    tauri::async_runtime::spawn_blocking(move || engine.status())
-        .await
-        .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let engine = engine(app)?;
-            app.manage(Arc::new(engine));
+            app.manage(Arc::new(AppState::new(engine(app)?)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine_status])
+        .invoke_handler(tauri::generate_handler![
+            commands::engine_status,
+            commands::list_processors,
+            commands::set_processor,
+            commands::add_image,
+            commands::add_image_bytes,
+            commands::remove_image,
+            commands::render_preview,
+            commands::export_image,
+            commands::process_folder,
+            commands::cancel_batch,
+            commands::count_images,
+            commands::is_folder,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

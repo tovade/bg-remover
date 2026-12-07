@@ -232,6 +232,36 @@ input and output copies included. The app runs at ≤ 1024 on the long side, so 
 - fp16 has a fixed overhead (92 ms already at 512²): it only wins at 1024² and up.
 - `ms` in the CPU evaluation tables above was measured with another heavy job running: ignore it.
 
+### fp16 on DirectML: fast only at a fixed input size (found in Phase 5)
+
+`cargo run --release --example shape_probe` in `app/src-tauri` times one session over a list of sizes.
+Times in ms after warm-up, RTX 5070, 1024²:
+
+| File | Size not seen first | First size the session saw | Size fixed at load (`with_dimension_override`) |
+|---|---|---|---|
+| fp32 | 165 | 148 | |
+| int8 | 126 | 128 | |
+| fp16 | 111 | **37** | **27** (512²: 10, 768×1024: 20) |
+
+- DirectML fuses the fp16 graph only for one input size (the first, or the fixed one). Every other size
+  runs unfused at ~3–4× the time. fp32 and int8 show no such effect, which is why the fixed-size
+  fp32 export above was no faster.
+- The app sees a new size with almost every logo, so it runs at the slow fp16 rate: ~110 ms at 1024²
+  plus ~400 ms the first time a session meets an unaligned size. That is fine in use, since inference runs
+  once per image and the sliders only redo post-processing.
+- **Possible 4× speed-up (not done):** pad inputs to a few fixed sizes (e.g. multiples of 256 up to 1024)
+  and keep one fixed-size fp16 session per size, created on demand (~0.9 s each) and capped in number for
+  VRAM. That changes what the model sees (more padding), so it needs a check on v2 and an update to the
+  spec and the Python reference first.
+
+### The app (Phase 5), release build
+
+- Starts with the bundled models and DirectML.dll; Automatic picks the RTX 5070 (fp16).
+- A 1280×426 logo (resized to 1024 wide): 278 ms from opening the file to the finished preview, the
+  first image after start-up included. A 267×200 logo: 220 ms.
+- Batch output matches the fp32 goldens to mean alpha difference ≤ 0.0004 (fp16 on DirectML).
+- Installers: NSIS 52 MB, MSI 57 MB (both models included).
+
 ## Real eval set (hand-labelled)
 
 Not collected yet. 60 L3D logos are downloaded to `ml/data/sources/l3d_sample/` as a start.

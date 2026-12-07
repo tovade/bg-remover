@@ -1,6 +1,6 @@
-//! ONNX Runtime engine: loads the logo matting model and picks GPU (DirectML) or CPU.
+//! ONNX Runtime engine: loads the logo matting model on the chosen processor and runs it.
 //!
-//! Pre/post-processing (Phase 5) follows `models/MODEL_SPEC.md`.
+//! The input/output contract is `models/MODEL_SPEC.md`; pre/post-processing lives in `imaging.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -8,7 +8,11 @@ use std::sync::Mutex;
 use ort::environment::Environment;
 use ort::ep::{self, ExecutionProvider};
 use ort::session::Session;
-use serde::Serialize;
+use ort::value::Tensor;
+use serde::{Deserialize, Serialize};
+
+use crate::gpu;
+use crate::imaging::Planar;
 
 /// fp16 runs fastest on GPUs; int8 runs fastest on CPUs (docs/RESULTS.md, Phase 4 benchmark).
 /// Both give the same quality.
@@ -24,6 +28,18 @@ pub enum Provider {
     Cpu,
 }
 
+/// Where the user wants the model to run (Settings → Processor).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Processor {
+    /// The high-performance GPU, or the CPU if that fails.
+    #[default]
+    Auto,
+    /// One adapter, by LUID (stable) with its name (to show if it disappears).
+    Gpu { luid: String, name: String },
+    Cpu,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
@@ -31,29 +47,35 @@ pub struct EngineStatus {
     pub directml_available: bool,
     pub model_path: String,
     pub model_found: bool,
+    pub processor: Processor,
     /// Set once the model is loaded.
     pub provider: Option<Provider>,
+    /// The adapter's name, or "CPU".
+    pub device: Option<String>,
     pub model_version: Option<String>,
     pub precision: Option<String>,
-    pub inputs: Vec<String>,
-    pub outputs: Vec<String>,
+    /// Why the engine isn't on the processor the user chose (e.g. the GPU is gone).
+    pub note: Option<String>,
     pub error: Option<String>,
 }
 
 struct Loaded {
     session: Session,
     provider: Provider,
+    device: String,
     path: PathBuf,
     model_version: Option<String>,
     precision: Option<String>,
+    note: Option<String>,
 }
 
 pub struct Engine {
     env: Environment,
     /// Used with DirectML.
     gpu_model: PathBuf,
-    /// Used when DirectML is unavailable (or the GPU file is missing).
+    /// Used on the CPU (or when the GPU file is missing).
     cpu_model: PathBuf,
+    processor: Mutex<Processor>,
     loaded: Mutex<Option<Loaded>>,
 }
 
@@ -70,56 +92,83 @@ impl Engine {
             env,
             gpu_model,
             cpu_model,
+            processor: Mutex::new(Processor::Auto),
             loaded: Mutex::new(None),
         })
+    }
+
+    /// Switches processor. The model reloads on next use (~1 s).
+    pub fn set_processor(&self, processor: Processor) {
+        let mut p = self.processor.lock().unwrap();
+        if *p != processor {
+            *p = processor;
+            *self.loaded.lock().unwrap() = None;
+        }
     }
 
     fn model_found(&self) -> bool {
         self.gpu_model.is_file() || self.cpu_model.is_file()
     }
 
-    /// Loads a model if none is loaded yet: the GPU file on DirectML first, the CPU file on the CPU as
-    /// fallback. Either file can stand in for the other if only one exists.
-    fn ensure_loaded(&self) -> Result<(), String> {
-        let mut guard = self.loaded.lock().map_err(|e| e.to_string())?;
-        if guard.is_some() {
-            return Ok(());
+    /// The preferred file if it exists, else the other one.
+    fn file(&self, gpu: bool) -> PathBuf {
+        let (a, b) = if gpu { (&self.gpu_model, &self.cpu_model) } else { (&self.cpu_model, &self.gpu_model) };
+        if a.is_file() { a.clone() } else { b.clone() }
+    }
+
+    fn load(&self, path: &Path, dml: Option<ep::DirectML>) -> Result<Session, String> {
+        let mut b = Session::builder(&self.env).map_err(|e| e.to_string())?;
+        if let Some(dml) = dml {
+            b = b.with_execution_providers([dml.build().error_on_failure()]).map_err(|e| e.to_string())?;
         }
+        b.commit_from_file(path).map_err(|e| e.to_string())
+    }
+
+    /// Loads the model on the chosen processor if it isn't loaded yet. A GPU that fails or is gone falls
+    /// back (chosen GPU → automatic → CPU), and `note` says why.
+    fn ensure_loaded<'a>(&self, guard: &'a mut Option<Loaded>) -> Result<&'a mut Loaded, String> {
+        if guard.is_none() {
+            *guard = Some(self.load_for(&self.processor.lock().unwrap().clone())?);
+        }
+        Ok(guard.as_mut().unwrap())
+    }
+
+    fn load_for(&self, processor: &Processor) -> Result<Loaded, String> {
         if !self.model_found() {
             return Err(format!("Model not found at {}", self.gpu_model.display()));
         }
-        let pick = |preferred: &PathBuf, other: &PathBuf| {
-            if preferred.is_file() {
-                preferred.clone()
-            } else {
-                other.clone()
-            }
+        let try_gpu = |adapter: Option<gpu::Adapter>, dml: ep::DirectML| {
+            self.load(&self.file(true), Some(dml))
+                .map(|s| (s, adapter.map_or_else(|| "GPU".to_string(), |a| a.name)))
         };
-        let (gpu_path, cpu_path) = (
-            pick(&self.gpu_model, &self.cpu_model),
-            pick(&self.cpu_model, &self.gpu_model),
-        );
+        let (attempt, mut note) = match processor {
+            Processor::Cpu => (None, None),
+            Processor::Gpu { luid, name } => match gpu::adapters().into_iter().find(|a| &a.luid == luid) {
+                Some(a) => {
+                    let id = a.index as i32;
+                    (Some(try_gpu(Some(a), ep::DirectML::default().with_device_id(id))), None)
+                }
+                None => (
+                    Some(try_gpu(gpu::high_performance(), high_performance_dml())),
+                    Some(format!("{name} was not found; using the automatic choice.")),
+                ),
+            },
+            Processor::Auto => (Some(try_gpu(gpu::high_performance(), high_performance_dml())), None),
+        };
+        let gpu_session = match attempt {
+            Some(Ok(found)) => Some(found),
+            Some(Err(e)) => {
+                note = Some(format!("The GPU could not be used ({e}); running on the CPU."));
+                None
+            }
+            None => None,
+        };
 
-        let gpu = Session::builder(&self.env)
-            .and_then(|b| {
-                // High-performance: the discrete GPU on laptops that also have an integrated one
-                // (DirectML's default is whichever adapter Windows lists first).
-                let dml = ep::DirectML::default().with_performance_preference(
-                    ep::directml::PerformancePreference::HighPerformance,
-                );
-                b.with_execution_providers([dml.build().error_on_failure()])
-                    .map_err(Into::into)
-            })
-            .and_then(|mut b| b.commit_from_file(&gpu_path));
-
-        let (session, provider, path) = match gpu {
-            Ok(session) => (session, Provider::DirectML, gpu_path),
-            Err(gpu_err) => {
-                eprintln!("DirectML unavailable, falling back to CPU: {gpu_err}");
-                let session = Session::builder(&self.env)
-                    .and_then(|mut b| b.commit_from_file(&cpu_path))
-                    .map_err(|e| e.to_string())?;
-                (session, Provider::Cpu, cpu_path)
+        let (session, provider, device, path) = match gpu_session {
+            Some((s, device)) => (s, Provider::DirectML, device, self.file(true)),
+            None => {
+                let path = self.file(false);
+                (self.load(&path, None)?, Provider::Cpu, "CPU".to_string(), path)
             }
         };
         let meta = session.metadata().map_err(|e| e.to_string())?;
@@ -132,48 +181,50 @@ impl Engine {
         }
         let (model_version, precision) = (meta.custom("model_version"), meta.custom("precision"));
         drop(meta);
-        *guard = Some(Loaded {
-            session,
-            provider,
-            path,
-            model_version,
-            precision,
-        });
-        Ok(())
+        Ok(Loaded { session, provider, device, path, model_version, precision, note })
+    }
+
+    /// Runs the model on a 3 × H × W image in [0, 1]. Returns 4 × H × W: alpha, then foreground RGB.
+    pub fn run(&self, input: &Planar) -> Result<Planar, String> {
+        assert_eq!(input.channels, 3);
+        let mut guard = self.loaded.lock().map_err(|e| e.to_string())?;
+        let loaded = self.ensure_loaded(&mut guard)?;
+        let (h, w) = (input.height, input.width);
+        let tensor = Tensor::from_array(([1usize, 3, h, w], input.data.clone().into_boxed_slice()))
+            .map_err(|e| e.to_string())?;
+        let outputs = loaded.session.run(ort::inputs!["image" => tensor]).map_err(|e| e.to_string())?;
+        let (_, data) = outputs["matte"].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+        if data.len() != 4 * h * w {
+            return Err(format!("Model returned {} values, expected {}", data.len(), 4 * h * w));
+        }
+        Ok(Planar { channels: 4, height: h, width: w, data: data.to_vec() })
     }
 
     pub fn status(&self) -> EngineStatus {
-        let error = self.ensure_loaded().err();
-        let guard = self.loaded.lock().ok();
-        let loaded = guard.as_ref().and_then(|g| g.as_ref());
-        let names = |outlets: &[ort::value::Outlet]| {
-            outlets
-                .iter()
-                .map(|o| format!("{}: {}", o.name(), o.dtype()))
-                .collect()
-        };
-
+        let mut guard = self.loaded.lock().unwrap();
+        let error = self.ensure_loaded(&mut guard).err();
+        let loaded = guard.as_ref();
         EngineStatus {
             ort_api_version: ort::MINOR_VERSION,
             directml_available: ep::DirectML::is_available().unwrap_or(false),
             // The file in use, or (before loading) the one the GPU would use.
-            model_path: loaded
-                .map_or(&self.gpu_model, |l| &l.path)
-                .display()
-                .to_string(),
+            model_path: loaded.map_or(&self.gpu_model, |l| &l.path).display().to_string(),
             model_found: self.model_found(),
+            processor: self.processor.lock().unwrap().clone(),
             provider: loaded.map(|l| l.provider),
+            device: loaded.map(|l| l.device.clone()),
             model_version: loaded.and_then(|l| l.model_version.clone()),
             precision: loaded.and_then(|l| l.precision.clone()),
-            inputs: loaded
-                .map(|l| names(l.session.inputs()))
-                .unwrap_or_default(),
-            outputs: loaded
-                .map(|l| names(l.session.outputs()))
-                .unwrap_or_default(),
+            note: loaded.and_then(|l| l.note.clone()),
             error,
         }
     }
+}
+
+/// Asks Windows for the high-performance GPU: the discrete one on laptops that also have an integrated
+/// GPU (DirectML's plain default is whichever adapter Windows lists first).
+fn high_performance_dml() -> ep::DirectML {
+    ep::DirectML::default().with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
 }
 
 #[cfg(test)]
@@ -189,27 +240,47 @@ mod tests {
         assert!(status.error.unwrap().contains("Model not found"));
     }
 
-    /// Run with `LOGO_TEST_MODELS=<models folder> cargo test -- --nocapture`.
+    fn models() -> Option<PathBuf> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models");
+        dir.join(GPU_MODEL_FILE).is_file().then_some(dir)
+    }
+
+    /// Needs the exported models in `models/` (skipped otherwise).
     #[test]
-    fn loads_model_when_provided() {
-        let Ok(dir) = std::env::var("LOGO_TEST_MODELS") else {
-            eprintln!("LOGO_TEST_MODELS not set, skipping");
-            return;
-        };
-        let status = Engine::new(Path::new(&dir)).unwrap().status();
+    fn picks_the_file_for_the_processor() {
+        let Some(dir) = models() else { return eprintln!("no models, skipping") };
+        let engine = Engine::new(&dir).unwrap();
+        let status = engine.status();
         eprintln!("{status:#?}");
         assert!(status.error.is_none(), "{:?}", status.error);
-        assert!(status.provider.is_some());
         assert!(status.model_version.is_some());
         let expected = match status.provider {
             Some(Provider::DirectML) => ("fp16", GPU_MODEL_FILE),
             _ => ("int8", CPU_MODEL_FILE),
         };
         assert_eq!(status.precision.as_deref(), Some(expected.0));
-        assert!(
-            status.model_path.ends_with(expected.1),
-            "{}",
-            status.model_path
-        );
+        assert!(status.model_path.ends_with(expected.1), "{}", status.model_path);
+
+        engine.set_processor(Processor::Cpu);
+        let status = engine.status();
+        assert_eq!((status.provider, status.precision.as_deref()), (Some(Provider::Cpu), Some("int8")));
+
+        engine.set_processor(Processor::Gpu { luid: "gone".into(), name: "Old GPU".into() });
+        let status = engine.status();
+        assert!(status.error.is_none());
+        if status.provider == Some(Provider::DirectML) {
+            assert!(status.note.unwrap().contains("Old GPU was not found"));
+        }
+    }
+
+    #[test]
+    fn runs_any_size() {
+        let Some(dir) = models() else { return eprintln!("no models, skipping") };
+        let engine = Engine::new(&dir).unwrap();
+        let mut input = Planar::new(3, 45, 70);
+        input.data.fill(1.0); // plain white: background
+        let out = engine.run(&input).unwrap();
+        assert_eq!((out.channels, out.height, out.width), (4, 45, 70));
+        assert!(out.plane(0).iter().all(|&a| a < 0.5), "white should be background");
     }
 }
