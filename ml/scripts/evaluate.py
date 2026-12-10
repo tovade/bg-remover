@@ -112,6 +112,8 @@ def main() -> None:
                     help="save predicted cut-outs as RGBA PNGs, plus an overview.png contact sheet")
     ap.add_argument("--max-side", type=int, help="trained models: long side to run at (default 1024)")
     ap.add_argument("--tag", default="", help="added to the run folder's name, e.g. 'ms512'")
+    ap.add_argument("--min-side", type=int, default=None,
+                    help="trained models: pad smaller inputs up to this per side (default 512, as the app; 0 = off)")
     ap.add_argument("--pad-multiple", type=int, default=0,
                     help="checkpoints: pad the network input up to a multiple of this (e.g. 256)")
     ap.add_argument("--pad-canvas", type=int, default=0,
@@ -120,7 +122,7 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")  # the tables use ↓ ↑: Windows consoles default to cp1252
 
     method = get_method(args.method, max_side=args.max_side, pad_multiple=args.pad_multiple,
-                        pad_canvas=args.pad_canvas)
+                        pad_canvas=args.pad_canvas, min_side=args.min_side)
     items = load_manifest(args.eval_set)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     label = method_label(args.method) + (f"_{args.tag}" if args.tag else "")

@@ -37,7 +37,8 @@
     },
     "resources": {
       "../../models/logo_matting_fp16.onnx": "models/logo_matting_fp16.onnx",
-      "../../models/logo_matting_int8.onnx": "models/logo_matting_int8.onnx",
+      "../../models/logo_matting.onnx": "models/logo_matting.onnx",
+      "../../models/golden/": "models/golden/",
       "target/release/DirectML.dll": "DirectML.dll"
     },
     "icon": [

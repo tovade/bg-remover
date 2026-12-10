@@ -1,4 +1,4 @@
-//! The app's real inference path (`pipeline::predict` with the bundled fp16/int8 pair) on the golden
+//! The app's real inference path (`pipeline::predict` with the bundled fp16/fp32 pair) on the golden
 //! images, in turn, a few rounds: logos of different sizes, as in a batch. Prints the time per image.
 //!
 //!     cargo run --release --example engine_speed [-- --cpu | --fast]

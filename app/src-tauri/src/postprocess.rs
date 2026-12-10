@@ -48,7 +48,17 @@ pub struct Cutout {
     pub original: RgbImage,
 }
 
+/// Below this share of opaque pixels a result counts as "almost nothing kept": the model may have
+/// taken the logo for background (`docs/RESULTS.md`, "Small images"), so the app says so.
+pub const NEARLY_EMPTY: f32 = 0.001;
+
 impl Cutout {
+    /// Whether the model kept almost nothing (under [`NEARLY_EMPTY`] of the pixels at least half opaque).
+    pub fn nearly_empty(&self) -> bool {
+        let kept = self.alpha.iter().filter(|&&a| a >= 0.5).count();
+        (kept as f32) < NEARLY_EMPTY * self.alpha.len() as f32
+    }
+
     /// From the model's output (4 × H × W, full size) and the original image.
     pub fn new(matte: &Planar, original: RgbImage) -> Self {
         let n = matte.height * matte.width;
@@ -104,7 +114,9 @@ fn to_u8(x: f32) -> u8 {
 /// The final RGBA image. `scale` is this cut-out's size relative to the full image (< 1 for previews),
 /// so pixel-sized settings (feather, padding) and touch-up strokes look the same in the preview as in
 /// the export.
-pub fn render(cut: &Cutout, s: &Settings, scale: f32, edits: &[Stroke]) -> RgbaImage {
+/// The alpha after the faint/solidify sliders and the touch-ups, before feathering: what the user
+/// accepted as right. Also returns the touch-up mask (see `touchup::mask`).
+fn corrected(cut: &Cutout, s: &Settings, scale: f32, edits: &[Stroke]) -> (Vec<f32>, Option<Vec<f32>>) {
     let (w, h) = (cut.width() as usize, cut.height() as usize);
     let lo = s.remove_faint.clamp(0.0, 0.5);
     let hi = (1.0 - s.solidify.clamp(0.0, 0.5)).max(lo + 0.01);
@@ -116,6 +128,17 @@ pub fn render(cut: &Cutout, s: &Settings, scale: f32, edits: &[Stroke]) -> RgbaI
             *a = if m > 0.0 { *a + (1.0 - *a) * m } else { *a * (1.0 + m) };
         }
     }
+    (alpha, edit)
+}
+
+/// The alpha after the sliders and touch-ups, without feather or trim (for bad-result reports).
+pub fn adjusted_alpha(cut: &Cutout, s: &Settings, scale: f32, edits: &[Stroke]) -> Vec<f32> {
+    corrected(cut, s, scale, edits).0
+}
+
+pub fn render(cut: &Cutout, s: &Settings, scale: f32, edits: &[Stroke]) -> RgbaImage {
+    let (w, h) = (cut.width() as usize, cut.height() as usize);
+    let (mut alpha, edit) = corrected(cut, s, scale, edits);
     let sigma = s.feather * scale;
     if sigma > 0.05 {
         alpha = gaussian_blur(&alpha, w, h, sigma);
@@ -204,6 +227,16 @@ mod tests {
         assert_eq!(a, vec![0, 128, 255, 1]);
         assert_eq!(out.get_pixel(0, 0).0, [0, 0, 0, 0]); // transparent → black
         assert_eq!(out.get_pixel(2, 0).0, [200, 10, 10, 255]); // cleaned colours
+    }
+
+    #[test]
+    fn flags_results_that_keep_almost_nothing() {
+        let mut a = vec![0.0; 10_000];
+        assert!(cutout(a.clone(), 100, 100).nearly_empty());
+        a[..9].fill(1.0); // 0.09%
+        assert!(cutout(a.clone(), 100, 100).nearly_empty());
+        a[..10].fill(1.0); // 0.1%
+        assert!(!cutout(a, 100, 100).nearly_empty());
     }
 
     #[test]

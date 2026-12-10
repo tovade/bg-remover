@@ -175,6 +175,16 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
   4. **Now the most important run:** `configs/regnety016_unet_3k.yaml`, the 15 M on the new data (~2.6 h).
      It answers whether more logos/photos help where more parameters didn't, and it is a shippable size.
      It was not run on the night of 2026-12-06: the photo download was not done by 04:15.
+     **Result (2026-12-07, `docs/RESULTS.md`):** better on most images (bg_inside 17.0 → 14.9, median MAE
+     1.59 → 1.38), but a few simple logos come out empty and white shapes inside badges get cut out. Overall
+     mean 5.7 vs 5.5. Not exported: the app still ships model v0.1.0.
+     **Empty results fixed at inference** (pad sides under 512 px to 512): the same model then scores
+     4.88 vs 5.50, better in every category. Overnight: `configs/regnety016_unet_3k_hard_60k.yaml`
+     (15% small padded items, 20% hard cases from `scripts/mine_hard.py`, 60k steps), then export the
+     better of it and `regnety016_unet_3k` as the next model version.
+     **Overnight result (2026-12-08):** `regnety016_unet_3k_hard_60k` scores 4.78 (median 1.30, 12 images
+     over 50), against 4.88 for `regnety016_unet_3k` and 5.42 for v0.1.0. It is the best of the three and the
+     next model version. **Exported as v0.2.0 on 2026-12-09; the app ships it.** Fast mode no longer costs quality with it.
      Suggested order for the night of 2026-12-07: 15 M on the new data first, then the 35 M on the same data
      (or skip the 35 M if the 15 M result already shows the data was the bottleneck).
   5. Evaluate on `data/eval/real_composite_v2` (all runs, the 15 M and 25 M included, are scored on it), and add the
@@ -184,7 +194,7 @@ blur, sensor noise, slight perspective, scan artefacts, screenshot UI around the
 
 ## Phase 4: Export + optimisation
 
-Started 2026-12-07 with the 15 M model (v0.1.0). A later model is a re-export with a new `--version`;
+Started 2026-12-07 with the 15 M model (v0.1.0). v0.2.0 (2026-12-09) is `regnety016_unet_3k_hard_60k`. A later model is a re-export with a new `--version`;
 the app needs no changes while the contract (`logo-matting/1`) holds.
 
 - [x] ONNX export (`scripts/export_onnx.py`): dynamic H/W, opset 18, one self-contained file, version and
@@ -196,6 +206,9 @@ the app needs no changes while the contract (`logo-matting/1`) holds.
   `app/src-tauri`). **Decision (2026-12-07): ship fp16 + int8 (46 MB):** fp16 on DirectML (119 ms at
   1024²), int8 on the CPU fallback (194 ms). The app loads the right one and asks DirectML for the
   high-performance GPU. CUDA is not a shipping path, so it was only measured through PyTorch, for reference.
+  **Changed 2026-12-09 (model v0.2.0): ship fp16 + fp32.** v0.2.0's int8 failed the benchmark's golden
+  check and costs 0.9 MAE on bg_inside, so the CPU runs fp32 (333 vs 205 ms per 1024 px logo, installer
+  59 → 98 MB). Revisit if Automatic starts preferring the CPU on integrated-only PCs.
 - [ ] Large images: bilinear upscaling of the 1024 result for now (in the spec). Guided upsampling only if
   real large logos show soft edges.
 - [x] `models/MODEL_SPEC.md`: the contract, pre/post-processing, golden tests (`models/golden/`, checked by
@@ -225,7 +238,7 @@ needs no change while the contract holds.
 - [ ] Try it on 50 real logos (the "done when" below).
 
 Design of the processor choice: a list of the PC's graphics adapters plus two fixed choices:
-  - *Automatic* (default): the high-performance GPU through DirectML (fp16), CPU (int8) if that fails.
+  - *Automatic* (default): the high-performance GPU through DirectML (fp16), CPU (fp32 since v0.2.0, int8 before) if that fails.
     This is what the app does today.
   - *One specific GPU*: for PCs where Windows picks the wrong one (laptops with integrated + discrete GPU,
     desktops with two cards, an eGPU).
@@ -257,11 +270,66 @@ Design of the processor choice: a list of the PC's graphics adapters plus two fi
 - [x] Fixed-size fp16 sessions on DirectML, as the opt-in setting "Faster on the graphics card" (CLI
   `--fast`): ~6× faster per logo, but bg_inside MAE 17.0 → 18.8 on v2, so off by default. Re-check
   with the retrained model (`docs/RESULTS.md`, "Fixed-size sessions").
+- [ ] **Hardware benchmark to run on other PCs:** `logo-bg-cli benchmark`. It ships with the installer,
+  so the other PC needs no Rust or Python. **Built 2026-12-08** (`src/benchmark.rs`, `src/sysinfo.rs`,
+  `gpu::details`); it has run on this laptop, including the first timing of its Intel GPU (`docs/RESULTS.md`,
+  "Hardware benchmark"). Still to do: the runs on other PCs. How it differs from the plan below:
+  - Each device runs in its own worker process (the CLI calling itself), so a driver crash or hang
+    (15-minute limit) fails only that device, and the memory peaks are per device.
+  - The first logo is 900×500, a size never timed: DirectML runs fp16 fast on the first size a session
+    sees, which made 1024 px look 3× faster than in use.
+  - Golden check: mean alpha difference and IoU of the logo masks, with limits per precision (fp16
+    0.01 / 0.95, int8 0.04 / 0.75). The golden logos cover only 1–14% of each image, so a mean alone
+    would pass an empty result.
+  - Errors in the report have the profile folder and the user and PC names replaced, since they can
+    quote file paths.
+  - The report goes to `%LOCALAPPDATA%\com.logobgremover.app\benchmarks` (`--out` to choose), not
+    "next to it": the install folder can be read-only (MSI), and the current folder depends on how the
+    CLI was started (a double-click starts it in the install folder, an admin terminal in System32).
+  - The installer now ships `models/golden/` (1.7 MB). `LOGO_MODELS_DIR` points a release build at the
+    repo's `models/`.
+  - **What it records about the PC:** Windows version; CPU name, cores and threads; RAM; and every
+    graphics adapter (name, dedicated and shared memory, driver version, integrated or separate). It
+    records no user name, PC name or files.
+  - **What it times:** each graphics adapter with fp16 (normal and "Faster on the graphics card") and
+    the CPU with int8. Each runs at 256, 512 and 1024 px (the app's real sizes, after the 512 minimum
+    padding). It runs 2 warm-up rounds, then reports the median and slowest time per size. It also
+    reports how long the model takes to load (the first image) and the peak memory per device.
+  - **Golden check:** on each device, compare the output with the golden images (`models/golden/`).
+    Older integrated-GPU drivers can give wrong results without an error, and the app only falls back
+    to the CPU when loading fails. A device that fails is marked "wrong output", not reported as fast.
+  - **Output:**
+    - a short table on screen, ending with which device Automatic would pick and which was actually
+      fastest;
+    - `benchmark-<cpu>-<gpu>-<date>.json` next to it, to bring back.
+  - **Options:** `--quick` (1024 px only, about a minute), `--device <n>|cpu`, `--rounds <n>`.
+  - **Rules while it runs:** plug the laptop in and close other heavy programs. The report says
+    whether it ran on battery (Windows power status), because laptops slow down a lot on battery.
+  - **Collecting results:** `ml/scripts/hardware_table.py` turns the JSON files into the hardware table
+    in `docs/RESULTS.md`.
+  - **What it decides:**
+    - Should Automatic prefer the CPU over an integrated-only GPU?
+    - Does "Faster on the graphics card" help or hurt on integrated GPUs (up to ~2 GB of shared RAM
+      with 6 sizes cached, measured on this laptop's Intel GPU)?
+    - New from this laptop: up to 512 px the RTX's default (dynamic fp16) mode is slower than the CPU
+      and the Intel GPU (93–99 vs 49 / 68 ms). Should Automatic weigh logo size, or turn on fixed-size
+      sessions by default once the retrained model closes the bg_inside gap?
+    - What minimum specs should the download page state?
+  - Built from `examples/bench.rs` and `examples/engine_speed.rs`, which already do the timing and the
+    golden check on this laptop.
+  - **Done when:** it has run on at least 3 other PCs (ideally an Intel-only laptop, an AMD-only laptop
+    and an older or low-end one), and Automatic's choice is checked against those results.
 
 ## Phase 7 (stretch): Improvement loop
 
-- "Report bad result" saves the input plus the user's corrected mask locally into a folder `ml/` can train on.
-- Periodic fine-tune → re-export → ship a new model file.
+- [x] "Report a bad result" saves the input, the model's alpha and the user's correction (touch-ups +
+  sliders, where they painted, reason, model version) locally (`app/src-tauri/src/reports.rs`,
+  `%APPDATA%\com.logobgremover.app\reports\`). Optional: keep touch-ups automatically on save.
+- [x] `ml/scripts/import_reports.py`: 25% → `data/eval/reports` (real failures, test only), the rest
+  → `data/reports/train`, mixed into training at 10% with painted pixels weighted 5×.
+- [ ] Reports from other people: a "Export reports…" zip to send by hand first; an upload (e.g. a
+  Cloudflare Worker + R2, free tier) only if there are enough users, opt-in per report.
+- [ ] Periodic fine-tune → re-export → ship a new model file.
 
 ---
 

@@ -7,7 +7,7 @@ from PIL import Image, ImageDraw
 
 from logo_matting import synth
 from logo_matting.baseline import to_lab
-from logo_matting.dataset import LogoMattingDataset, find_logos
+from logo_matting.dataset import LogoMattingDataset, find_logos, small_size
 
 RED, WHITE = (220, 30, 40), (255, 255, 255)
 
@@ -173,3 +173,42 @@ def test_logo_cache_is_capped(logo_dir):
     for i in range(60):
         ds.sample(i)
     assert 0 < len(ds._cache) <= 5
+
+
+def test_small_items_are_padded_like_inference():
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        w, h = small_size(rng, 512)
+        assert 32 <= min(w, h) and max(w, h) <= 480
+    ds = LogoMattingDataset([], size=128, length=16, small_ratio=1.0, deterministic=True)
+    for i in range(16):
+        s = ds.sample(i)
+        assert s.image.shape == (128, 128, 3) and s.alpha.shape == (128, 128) and s.fg.shape == (128, 128, 3)
+        assert "padded_from" in s.meta
+        # Edge pixels repeated: the padded rows equal the first image row.
+        w, h = map(int, s.meta["padded_from"].split("x"))
+        top = (128 - h) // 2
+        if top:
+            assert (s.image[0] == s.image[top]).all() and (s.alpha[0] == s.alpha[top]).all()
+
+
+def test_hard_cases_come_from_the_mined_list(tmp_path):
+    from logo_matting.dataset import load_hard
+
+    logos = [tmp_path / f"logo{i}.png" for i in range(4)]
+    for i, p in enumerate(logos):
+        img = Image.new("RGBA", (60, 40), (0, 0, 0, 0))
+        ImageDraw.Draw(img).rectangle((10, 10, 50, 30), fill=(200, 20 * i, 30, 255))
+        img.save(p)
+    csv_path = tmp_path / "hard.csv"
+    rows = ["logo,category,mae", "logo2.png,textured,90", "held_out.png,flat,80", "logo1.png,flat,40",
+            "logo0.png,gradient,5", "logo3.png,flat,1"]
+    csv_path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    hard = load_hard(csv_path, logos, top=0.5)
+    assert hard == [(logos[2], "textured"), (logos[1], "flat")], "worst half, held-out logos left out"
+
+    ds = LogoMattingDataset([], size=64, length=8, deterministic=True, hard_ratio=1.0)
+    ds.logos, ds.hard = logos, hard
+    for i in range(8):
+        s = ds.sample(i)
+        assert s.meta["hard"] and s.meta["logo"] in {"logo2.png", "logo1.png"}

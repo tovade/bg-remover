@@ -1,0 +1,21 @@
+# regnety016_unet_3k with three changes (docs/RESULTS.md, "Small images" and "Hard cases"):
+# - 15% of items small and tightly cropped (long side 96-480 px), padded to 512 the way inference pads
+#   small images, so the model stops dropping small logos whole;
+# - 20% of items from the worst 10% of (training logo, background type) pairs for regnety016_unet_3k,
+#   mined by scripts/mine_hard.py (1,106 pairs over 733 logos, alpha MAE above 6);
+# - 60k steps instead of 40k: held-out error was still falling at 40k (8.6 -> 7.7 over the last 8k).
+model:
+  encoder: tu-regnety_016
+  decoder_channels: [256, 128, 64, 32, 16]
+  max_params_m: 15
+train:
+  steps: 60000
+  batch_size: 8
+  workers: 6               # 8 left ~1 GB of RAM free on this 32 GB laptop (each worker ~0.8 GB + logo cache)
+data:
+  logo_dirs: [data/sources/wikimedia_pd_textlogo_3k]
+  bg_dirs: [data/sources/wikimedia_cc0_photos_2k]
+  small_ratio: 0.15
+  hard_list: data/hard/regnety016_unet_3k.csv
+  hard_ratio: 0.2
+  hard_top: 0.1

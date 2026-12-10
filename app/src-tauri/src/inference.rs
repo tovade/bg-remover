@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::gpu;
 use crate::imaging::Planar;
 
-/// fp16 runs fastest on GPUs; int8 runs fastest on CPUs (docs/RESULTS.md, Phase 4 benchmark).
-/// Both give the same quality.
+/// fp16 runs fastest on GPUs, at the same quality as fp32. The CPU gets fp32: int8 is ~40% faster
+/// there but, from model v0.2.0 on, loses quality on bg_inside logos (docs/RESULTS.md, model v0.2.0).
 pub const GPU_MODEL_FILE: &str = "logo_matting_fp16.onnx";
-pub const CPU_MODEL_FILE: &str = "logo_matting_int8.onnx";
+pub const CPU_MODEL_FILE: &str = "logo_matting.onnx";
 /// The input/output contract this app implements (`models/MODEL_SPEC.md`). Models carry theirs in
 /// their metadata; one with another contract is refused rather than run with the wrong maths.
 pub const CONTRACT: &str = "logo-matting/1";
@@ -149,6 +149,13 @@ impl Engine {
     /// Turns the fixed-size sessions ("faster on the graphics card") on or off.
     pub fn set_fast(&self, on: bool) {
         self.fast.store(on, Ordering::SeqCst);
+    }
+
+    /// Fixed-size sessions: (any still being built, a build failed). The benchmark waits for builds
+    /// so it times the fixed session, not the first-image fallback.
+    pub fn fixed_sessions_state(&self) -> (bool, bool) {
+        let f = self.fixed.lock().unwrap();
+        (!f.building.is_empty(), f.failed)
     }
 
     fn model_found(&self) -> bool {
@@ -368,14 +375,14 @@ mod tests {
         assert!(status.model_version.is_some());
         let expected = match status.provider {
             Some(Provider::DirectML) => ("fp16", GPU_MODEL_FILE),
-            _ => ("int8", CPU_MODEL_FILE),
+            _ => ("fp32", CPU_MODEL_FILE),
         };
         assert_eq!(status.precision.as_deref(), Some(expected.0));
         assert!(status.model_path.ends_with(expected.1), "{}", status.model_path);
 
         engine.set_processor(Processor::Cpu);
         let status = engine.status();
-        assert_eq!((status.provider, status.precision.as_deref()), (Some(Provider::Cpu), Some("int8")));
+        assert_eq!((status.provider, status.precision.as_deref()), (Some(Provider::Cpu), Some("fp32")));
 
         engine.set_processor(Processor::Gpu { luid: "gone".into(), name: "Old GPU".into() });
         let status = engine.status();

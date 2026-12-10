@@ -3,9 +3,9 @@
 //! Strokes are stored in full-image pixels and painted into a mask at whatever size is being rendered
 //! (the preview or the full-size export), so they line up at both.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stroke {
     /// Keep (paint the logo back in) or remove (erase).

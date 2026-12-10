@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use logo_bg_remover_lib::benchmark;
 use logo_bg_remover_lib::export::{cut_out, extension, images_in, is_image, save};
 use logo_bg_remover_lib::gpu;
 use logo_bg_remover_lib::imaging;
@@ -19,6 +20,7 @@ const HELP: &str = "\
 Removes the background from logos.
 
 Usage: logo-bg-cli <file or folder>... [options]
+       logo-bg-cli benchmark [options]   Time this PC's graphics cards and processor (--help for more)
 
 A folder means the images directly inside it, except earlier results (<name>-transparent.*).
 Without --out, each cut-out is saved next to its image as <name>-transparent.<format>.
@@ -81,7 +83,7 @@ fn parse() -> Result<Option<Args>, String> {
             }
             "--list-gpus" => {
                 for g in gpu::adapters().into_iter().filter(|g| !g.software) {
-                    println!("{} ({} MB)", g.name, g.vram_mb);
+                    println!("[{}] {} ({} MB)", g.index, g.name, g.vram_mb);
                 }
                 return Ok(None);
             }
@@ -147,6 +149,10 @@ fn output_path(file: &Path, out: Option<&Path>, ext: &str) -> PathBuf {
 }
 
 fn run() -> Result<bool, String> {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().map(String::as_str) == Some("benchmark") {
+        return benchmark::run_cli(&all[1..]);
+    }
     let Some(args) = parse()? else { return Ok(true) };
     let files = collect(&args.inputs)?;
     if files.is_empty() {

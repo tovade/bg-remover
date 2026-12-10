@@ -179,6 +179,158 @@ low_contrast 6.1, bg_inside 31.6; IoU 0.924).
   rule, where every background-coloured part was opaque, so they fill letter counters that share the
   background colour. Training on data with the new rule should fix most of this.
 
+### 15 M on the new data (`regnety016_unet_3k`), 2026-12-07
+
+Same 15 M model and 40k-step schedule, on 2,568 training logos (was 860) and 1,702 photos (was 343), with
+bg_inside only where the background-coloured parts are enclosed. 6 data workers, 255 ms/step, 3 h.
+Training-time validation at 40k: held-out logos MAE 7.7, IoU 0.963 (not comparable with the 2.7 of the
+earlier run: different held-out logos and the new bg_inside rule).
+
+| category | n | MAE↓ | MSE↓ | Grad↓ | IoU↑ | BoundF↑ | Holes↑ | EdgeComp↓ | ms |
+|---|---|---|---|---|---|---|---|---|---|
+| flat | 243 | 4.7 | 3.4 | 0.08 | 0.963 | 0.977 | 0.947 | 6.8 | 33 |
+| gradient | 140 | 2.6 | 1.2 | 0.04 | 0.963 | 0.980 | 0.917 | 6.8 | 29 |
+| textured | 140 | 4.3 | 2.5 | 0.10 | 0.935 | 0.956 | 0.956 | 8.4 | 27 |
+| low_contrast | 140 | 4.3 | 2.1 | 0.08 | 0.918 | 0.964 | 0.909 | 9.4 | 28 |
+| bg_inside | 118 | 14.9 | 13.1 | 0.35 | 0.902 | 0.863 | 0.716 | 13.0 | 28 |
+| **all** | 781 | **5.7** | 4.1 | 0.12 | 0.941 | 0.954 | 0.913 | 8.5 | 30 |
+
+Padded to ×256 (as the app's "Faster on the graphics card"): all 5.2, flat 2.6, low_contrast 4.1,
+bg_inside 16.4 (the old model: 5.6 / 18.8).
+
+Per image, against `regnety016_unet` on v2:
+
+| | mean | median | MAE > 20 | MAE > 50 | MAE < 5 |
+|---|---|---|---|---|---|
+| `regnety016_unet` | 5.5 | 1.59 | 43 | 15 | 79% |
+| `regnety016_unet_3k` | 5.7 | 1.38 | 40 | 17 | 81% |
+| `regnety016_unet_3k`, ×256 | 5.2 | 1.43 | 38 | 17 | 80% |
+
+By image size (long side): < 400 px 7.6 → 11.5 (worse), 400–700 px 5.6 → 5.0, ≥ 700 px 4.6 → 3.9.
+
+**Findings:**
+- **More data helps most images:** bg_inside 17.0 → 14.9 (38 images better, 12 worse), low_contrast
+  5.5 → 4.3 (44 better, 7 worse), median MAE 1.59 → 1.38. It fixes several of the old model's worst
+  failures: badges it hollowed out (CE Lejaedense 45.8 → 0.4, Uzbek Railways 39.9 → 0.1), red-on-red
+  (KCBA 57.1 → 2.3), the Mc logo (205 → 92).
+- **But it has new total failures**, which hide in the mean: a few small, simple logos on a near-white
+  background come out **completely empty** (DWC wordmark 2.3 → 407, Cracker Barrel 1.5 → 150, a Line 6
+  icon 3.6 → 45). Upscaling small images before the network does not fix it (tested at 512/640/768 px):
+  it is these images, not their size.
+- **The enclosed-only bg_inside rule over-applies:** it now cuts out white shapes enclosed by a coloured
+  badge that the truth keeps (the "4" in a green disc 2.2 → 72, the lines in a purple tile 0.3 → 64, "mpb"
+  in a blue drop 0.4 → 15). Whether white inside a badge is logo or background is ambiguous; the eval set
+  says logo.
+- Not shipped yet: an empty result on a simple logo is the worst failure the app can show.
+
+Image | truth | old model | new model: [new failures](img/3k_new_failures.png), [fixed](img/3k_fixed.png).
+
+### Small images: pad them to 512 before the network, 2026-12-07
+
+**Cause of the empty results:** the failing images are small and tight, e.g. Cracker Barrel at
+260 × 96 px. Training only ever shows 512² canvases with room around the logo; at 96 px high the
+deepest features are 3 px tall. Upscaling first does not help (tested at 512/640/768 px long side).
+Adding 5% of margin (edge pixels repeated) fixes Cracker Barrel (150 → 1.1) and the Line 6 icon
+(45 → 6.2); the DWC wordmark, whose letters run off the edge, needs 30% (407 → 15).
+
+**Fix at inference:** pad every side under 512 px up to 512, centred, edge pixels repeated, run the
+model, crop the padding off (`min_side`, `models/MODEL_SPEC.md`). On v2:
+
+| | all | median | MAE > 20 | MAE > 50 | flat | gradient | textured | low_contrast | bg_inside |
+|---|---|---|---|---|---|---|---|---|---|
+| `regnety016_unet` | 5.50 | 1.59 | 43 | 15 | 2.5 | 2.5 | 4.1 | 5.5 | 17.0 |
+| `regnety016_unet`, min 512 | 5.42 | 1.58 | 42 | 15 | 2.0 | 2.5 | 4.1 | 5.4 | 17.4 |
+| `regnety016_unet_3k` | 5.72 | 1.38 | 40 | 17 | 4.7 | 2.6 | 4.3 | 4.3 | 14.9 |
+| `regnety016_unet_3k`, min 256 | 5.07 | 1.36 | 37 | 17 | 2.8 | 2.5 | 4.3 | 4.2 | 14.7 |
+| `regnety016_unet_3k`, min 384 | 4.99 | 1.36 | 37 | 15 | 2.5 | 2.5 | 4.3 | 4.2 | 14.9 |
+| **`regnety016_unet_3k`, min 512** | **4.88** | 1.38 | **34** | **14** | 2.3 | 2.4 | 4.2 | 4.0 | 14.9 |
+
+With the padding the new model beats the old one in every category, 11% lower MAE overall. The old
+model hardly changes. The app and `evaluate.py` now pad to 512 by default; earlier tables are without it.
+
+**Fix in training** (`data.small_ratio`, `dataset.pad_to`): 15% of items are made small (long side
+96–480 px, mostly wide) and padded to 512 the same way, so the model learns the inputs it now gets.
+Running overnight with 60k steps instead of 40k (held-out error was still falling at 40k), together
+with hard cases (below): `configs/regnety016_unet_3k_hard_60k.yaml`.
+
+**In the app:** a result that keeps under 0.1% of the image counts as "almost nothing kept" and says
+so, with a link to report it; a folder run lists those images after saving.
+
+### Hard cases: train more on what the model gets wrong, 2026-12-07
+
+`scripts/mine_hard.py` puts every *training* logo (2,568) on every background type, twice, runs
+`regnety016_unet_3k` and records the alpha MAE per (logo, category): 11,062 pairs in 9 minutes
+(`data/hard/regnety016_unet_3k.csv`; bg_inside falls back to flat for logos without an enclosed colour).
+Held-out logos and the test sets are not mined, so their scores stay honest.
+
+MAE per pair: median 1.5, 75th percentile 2.9, 90th 6.0, 95th 10.2, 99th 48.9. By category: flat 2.0,
+gradient 2.0, low_contrast 3.6, textured 4.1, bg_inside 14.3. The worst 10% (MAE > 6) are 1,106 pairs over
+733 logos: textured 324, low_contrast 313, bg_inside 294, gradient 88, flat 87.
+
+The overnight run takes 20% of its items from those pairs (`data.hard_list`, `hard_ratio: 0.2`,
+`hard_top: 0.1`): each hard pair is then seen about 3× as often as an average one. Moderate on purpose:
+the very worst pairs may be unsolvable (e.g. a logo on a background colour too close to its own).
+
+### `regnety016_unet_3k_hard_60k` (overnight), 2026-12-08
+
+Same 15 M model, `regnety016_unet_3k`'s data plus 15% small padded items and 20% hard cases, 60k steps
+instead of 40k (4 h 30 at 260 ms/step). All three changed at once, so their effects can't be separated.
+
+The quick validation during training (held-out logos, a small set) improved a lot: 4.4 at the end vs 7.7 for
+`regnety016_unet_3k`. The train/held-out gap shrank from +5.8 to +1.9.
+
+v2 (781 items), all with the app's 512 minimum padding:
+
+| model | all MAE↓ | median | > 50 | > 20 | > 10 | flat | gradient | textured | low_contrast | bg_inside |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `regnety016_unet` (v0.1.0) | 5.42 | 1.58 | 15 | 42 | 87 | **2.0** | 2.5 | 4.1 | 5.4 | 17.4 |
+| `regnety016_unet_3k` | 4.88 | 1.38 | 14 | 34 | **65** | 2.3 | 2.4 | 4.2 | **4.0** | 14.9 |
+| `regnety016_unet_3k_hard_60k` | **4.78** | **1.30** | **12** | **30** | 70 | 2.3 | 2.4 | **3.8** | 4.4 | **14.3** |
+| same, ×256 padding (fast mode) | 4.74 | 1.28 | 12 | 29 | 67 | 2.3 | 2.1 | 3.8 | 4.5 | 14.3 |
+
+Per image (difference > 1 MAE): better than `regnety016_unet_3k` on 68, worse on 35, tie on 678;
+better than v0.1.0 on 101, worse on 29. bg_inside images over 20 MAE: 29 → 24 → 18.
+
+- **A smaller gain on the test set than the validation suggested** (4.88 → 4.78). Fewer big failures,
+  textured and bg_inside better, low_contrast slightly worse.
+- **bg_inside is still mostly a coin flip on one question:** a shape in the background colour inside the
+  logo (the train inside the yellow disc, the white "4" in the green disc). The truth keeps both. Each
+  model keeps some and removes others, and the hard-case run flipped several in each direction
+  ([biggest gains](img/hard_better.png), [biggest losses](img/hard_worse.png)). Hard-case training does
+  not settle this; it is the step 2 decision in PLAN (keep or remove such shapes).
+- **Two new non-bg_inside mistakes:** Ooblets (gradient) has its letter holes filled in, and a low-contrast
+  tree diagram gets a white wedge. Both were fine before.
+- **Fast mode (×256 padding) now costs nothing:** 4.74 vs 4.78, bg_inside 14.3 in both. With v0.1.0 it
+  cost 1.8 on bg_inside, which is why it is off by default.
+
+## Model v0.2.0 (`regnety016_unet_3k_hard_60k`), 2026-12-09
+
+```powershell
+uv run python scripts/export_onnx.py --run runs/train/regnety016_unet_3k_hard_60k --version 0.2.0
+```
+
+Same design, size and speed as v0.1.0. The v0.1.0 files are kept in `ml/runs/models_v0.1.0/`. v2 (781 items),
+ONNX Runtime on the CPU, Python pre/post-processing with the 512 minimum padding:
+
+| file | all MAE↓ | flat | gradient | textured | low_contrast | bg_inside | IoU↑ |
+|---|---|---|---|---|---|---|---|
+| PyTorch (reference) | 4.8 | 2.3 | 2.4 | 3.8 | 4.4 | 14.3 | 0.951 |
+| `logo_matting_fp16.onnx` (GPU) | 4.8 | 2.3 | 2.5 | 3.9 | 4.5 | 14.3 | 0.951 |
+| `logo_matting_int8.onnx` (CPU) | 4.9 | 2.4 | 2.3 | 3.9 | 4.5 | 15.2 | 0.950 |
+| *v0.1.0 int8, for comparison (no minimum padding)* | *5.6* | | | | *5.8* | | *0.942* |
+
+- **fp16 costs nothing.** int8 costs 0.9 on bg_inside (int8 vs fp32 on 30 calibration-check images: mean
+  alpha difference 2.19 ×1000, against 1.62 for v0.1.0), and nothing measurable elsewhere.
+- Rust golden test (`tests/golden.rs`) passes against the regenerated goldens.
+- **The CPU now runs fp32, not int8.** `logo-bg-cli benchmark` rejected v0.2.0's int8 on the low_contrast
+  golden: mask IoU 0.67 against the fp32 output (limit 0.75), bg_inside 0.86 (v0.1.0's int8: 0.90 and
+  0.90). On the tree diagram int8 happens to skip fp32's white-wedge mistake; on the badge it punches holes.
+  Recalibrating on 128 images instead of 64 made it worse (int8 vs fp32 2.19 → 5.67). fp32 on the CPU is
+  the reference itself. Cost, from `logo-bg-cli benchmark` on this laptop (app path): 333 vs 205 ms per
+  1024 px logo (+60%), 80 vs 49 ms at 512 px, 877 vs 778 MB RAM; installer 59 → 98 MB (NSIS), 67 → 106 MB
+  (MSI). In the hardware table below, the 2026-12-08 run is v0.1.0 (CPU int8) and 2026-12-09 is v0.2.0
+  (CPU fp32).
+
 ## Phase 4: ONNX export (`regnety016_unet` → model v0.1.0), 2026-12-07
 
 ```powershell
@@ -303,6 +455,48 @@ cut-out disagree on opaque/transparent: 1.1–3.3% on most cases; the `gradient`
 NSIS 58 MB, MSI 65 MB (`npm run bundle`): app, `logo-bg-cli.exe`, both models, DirectML.dll. Tauri
 ships every binary of the crate by itself, so the CLI needs no `resources` entry (one made the MSI
 fail with a duplicate component).
+
+### Hardware benchmark (`logo-bg-cli benchmark`), 2026-12-08
+
+The app's own path (`pipeline::predict`, pre/post-processing included) on square test logos. Each
+device runs in its own worker process. Warm-up is 2 rounds, then the median of 10. "First" = loading
+the model + the first logo, which is 900×500 so it never matches a timed size (DirectML runs fp16 fast
+on the first size a session sees; timing 1024 first made 1024 look 3× faster than in real use). Each
+device must match the fp32 goldens first: mean alpha difference and IoU of the logo masks (alpha > 0.5),
+limits 0.01 / 0.95 for fp16 and 0.04 / 0.75 for int8. A device that fails is reported as wrong output
+and not timed. Memory = this process's peak on the graphics card (own + shared), or peak RAM for the
+CPU. Reports in `docs/benchmarks/`; regenerate the table with `ml/scripts/hardware_table.py --update`.
+
+<!-- hardware-table:start -->
+| PC | Device | Type | Model | First (s) | 256 px ms | 512 px ms | 1024 px ms | Memory MB | Output |  |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Intel Core Ultra 9 275HX, 31 GB, Win 26300 (2026-12-08) | Intel(R) Graphics | integrated, shared, driver 32.0.101.6737 | fp16 | 1.7 | 69 | 68 | 190 | 725 | ok |  |
+|  | Intel(R) Graphics | integrated, shared, driver 32.0.101.6737 | fp16 fast | 0.6 | 43 | 43 | 164 | 1954 | ok |  |
+|  | NVIDIA GeForce RTX 5070 Laptop GPU | separate, 8 GB, driver 32.0.16.1692 | fp16 | 0.8 | 93 | 99 | 125 | 876 | ok | A F |
+|  | NVIDIA GeForce RTX 5070 Laptop GPU | separate, 8 GB, driver 32.0.16.1692 | fp16 fast | 0.8 | 13 | 12 | 46 | 2104 | ok | F+ |
+|  | Intel(R) Core(TM) Ultra 9 275HX | CPU 24c/24t (8P+16E) | int8 | 0.2 | 51 | 49 | 205 | 778 | ok |  |
+| Intel Core Ultra 9 275HX, 31 GB, Win 26300 (2026-12-09) | Intel(R) Graphics | integrated, shared, driver 32.0.101.6737 | fp16 | 0.6 | 68 | 67 | 192 | 725 | ok |  |
+|  | Intel(R) Graphics | integrated, shared, driver 32.0.101.6737 | fp16 fast | 0.6 | 43 | 42 | 168 | 1954 | ok |  |
+|  | NVIDIA GeForce RTX 5070 Laptop GPU | separate, 8 GB, driver 32.0.16.1692 | fp16 | 0.7 | 91 | 91 | 121 | 876 | ok | A F |
+|  | NVIDIA GeForce RTX 5070 Laptop GPU | separate, 8 GB, driver 32.0.16.1692 | fp16 fast | 0.7 | 12 | 11 | 43 | 2103 | ok | F+ |
+|  | Intel(R) Core(TM) Ultra 9 275HX | CPU 24c/24t (8P+16E) | fp32 | 0.3 | 74 | 80 | 333 | 877 | ok |  |
+<!-- hardware-table:end -->
+
+This laptop (RTX 5070 Laptop, Intel graphics, Core Ultra 9 275HX):
+
+- **For logos up to 512 px, the RTX's default mode is the slowest device:** 93–99 ms, against 49 ms
+  on the CPU (int8) and 68 ms on the Intel graphics. Dynamic-size fp16 on DirectML has a fixed cost of
+  ~90 ms (see "fp16 on DirectML" above). The RTX only wins at 1024 px (125 vs 190 / 205 ms).
+  Automatic picks the RTX, which is right for large logos and costs ~45 ms per small one.
+- The **Intel graphics** (first timing): close to the CPU in every mode. "Faster on the graphics card"
+  helps it at 512 (43 vs 68 ms) but barely at 1024 (164 vs 190).
+- **Golden check:** fp16 on both GPUs matches the fp32 reference to a mean alpha difference of ≤ 0.0003;
+  int8 on the CPU to ≤ 0.012, with mask IoU ≥ 0.92 (bg_inside, low_contrast: the edges of ambiguous
+  inner parts move).
+- **Memory with "Faster on the graphics card":** ~2 GB on either GPU once 6 fixed-size sessions are
+  cached (the app's limit, reached when a batch has many sizes), against ~0.9 GB by default. On the Intel
+  graphics that is shared RAM.
+- The whole run takes 26 s here, and `--quick` 9 s.
 
 ## Real eval set (hand-labelled)
 

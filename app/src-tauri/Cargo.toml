@@ -37,7 +37,19 @@ resvg = "0.45"
 
 # Lists the graphics adapters (Settings → Processor): same version Tauri already uses.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Foundation"] }
+# The hardware benchmark (`logo-bg-cli benchmark`) also reads the GPU's driver and memory use, the
+# CPU, RAM, Windows version and power status.
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Foundation",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

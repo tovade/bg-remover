@@ -59,6 +59,7 @@ type AdjustProps = {
   onFormat: (f: string) => void;
   onSave: () => void;
   canSave: boolean;
+  onReport: () => void;
 };
 
 const MODES: { id: Mode; label: string }[] = [
@@ -234,6 +235,9 @@ export function AdjustPanel(p: AdjustProps) {
           />
         )}
         {p.tool === "off" && <span className="hint">Paint the logo back in, or erase leftovers.</span>}
+        <button className="link report-link" onClick={p.onReport} disabled={!p.canSave}>
+          Report a bad result…
+        </button>
       </section>
 
       <section className="save">

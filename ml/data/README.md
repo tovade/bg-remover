@@ -8,7 +8,9 @@ data/
 ├── eval/
 │   ├── smoke/           synthetic, generated: scripts/make_smoke_evalset.py
 │   ├── real_composite/  held-out real logos on held-out photos/backgrounds: scripts/make_composite_evalset.py
+│   ├── reports/         real failures reported from the app (test share): scripts/import_reports.py
 │   └── real/            real logos, hand-checked mattes (you build this, see below)
+├── reports/train/  reported failures for training (the rest): scripts/import_reports.py
 └── sources/     downloaded raw material, each folder with a sources.csv (origin + licence per file)
     ├── wikimedia_pd_textlogo/   transparent logo PNGs: scripts/fetch_wikimedia_logos.py
     ├── wikimedia_cc0_photos/    background photos: scripts/fetch_wikimedia_photos.py
@@ -68,3 +70,22 @@ Target: 150–300 real-world logo images covering the categories below.
    Items without an `alpha/` file yet are skipped, so the set can grow gradually.
 
 Real items have no `fg` (true colour), so EdgeComp is blank for them.
+
+## Bad-result reports from the app
+
+The app's **Report a bad result…** (and Settings → Keep my touch-ups for training) saves reports in
+`%APPDATA%\com.logobgremover.app\reports\<image hash>\`: `input.png`, `model_alpha.png` and
+`corrected_alpha.png` (16-bit), `painted.png`, `strokes.json`, `meta.json` (reason, note, model
+version, slider settings). Format: `app/src-tauri/src/reports.rs`.
+
+`uv run python scripts/import_reports.py [--reports <folder>]` rebuilds two sets from them:
+
+- `eval/reports/`: a stable 25% (by folder name, `split_of(..., val_percent=25)`), categories =
+  the reason picked in the app. Never trained on: it measures progress on real failures.
+- `reports/train/`: the rest, plus `weight/` (where the user painted). `scripts/train.py` mixes them
+  in (`data.report_ratio`, default 10% of items; `data.painted_weight`, default 4: painted pixels
+  count 5× in the alpha L1). The true logo colours are unknown, so the colour losses skip them.
+
+The corrected alpha is the model's own output wherever the user didn't paint, so it is only as good
+as the fix. Reports with no correction are listed by the importer, not used. They are private:
+real logos, often other people's, so they stay out of git like the rest of `data/`.

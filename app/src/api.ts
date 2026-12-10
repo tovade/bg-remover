@@ -52,13 +52,23 @@ export type EngineStatus = {
 
 export type Adapter = { index: number; name: string; luid: string; vramMb: number; software: boolean };
 
-export type ItemInfo = { id: number; name: string; width: number; height: number; ms: number };
+export type ItemInfo = {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  ms: number;
+  /** The model kept almost nothing: likely a wrong result. */
+  nearlyEmpty: boolean;
+};
 
 export type BatchProgress = {
   done: number;
   total: number;
   current: string;
   failed: string[];
+  /** Saved, but the model kept almost nothing. */
+  nearlyEmpty: string[];
   finished: boolean;
   cancelled: boolean;
   output: string;
@@ -70,6 +80,22 @@ export const engineStatus = () => invoke<EngineStatus>("engine_status");
 export const listProcessors = () => invoke<Adapter[]>("list_processors");
 export const setProcessor = (processor: Processor) => invoke<EngineStatus>("set_processor", { processor });
 export const setFast = (on: boolean) => invoke<EngineStatus>("set_fast", { on });
+
+/** Why a result is bad (the report's `reason`). */
+export const REPORT_REASONS = [
+  { id: "background_left", label: "Background left behind" },
+  { id: "logo_removed", label: "Parts of the logo removed" },
+  { id: "holes_filled", label: "Holes filled in", detail: "Gaps inside letters or shapes kept opaque." },
+  { id: "edges", label: "Rough or tinted edges" },
+  { id: "other", label: "Something else" },
+] as const;
+
+export type ReportsInfo = { dir: string; count: number; saved: string | null; updated: boolean };
+
+/** Saves the image, the model's result and the touch-ups as a bad-result report, on this computer. */
+export const reportResult = (id: number, settings: Settings, reason: string | null, note: string) =>
+  invoke<ReportsInfo>("report_result", { id, settings, reason, note });
+export const reportsInfo = () => invoke<ReportsInfo>("reports_info");
 
 export const addImage = (path: string) => invoke<ItemInfo>("add_image", { path });
 export const addImageBytes = (bytes: Uint8Array, name: string) =>

@@ -11,6 +11,7 @@ import {
   loadSaved,
   removeImage,
   renderPreview,
+  reportResult,
   save,
   setEdits,
   tracePreview,
@@ -24,15 +25,24 @@ import {
 } from "./api";
 import { Stage, type Backdrop, type Mode, type Tool } from "./Stage";
 import { AdjustPanel } from "./Panels";
-import { BatchDialog, SettingsDialog } from "./Dialogs";
+import { BatchDialog, ReportDialog, SettingsDialog } from "./Dialogs";
 import "./App.css";
 
 const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
 /** An image in the list: being processed, failed, or ready (with its info from Rust). */
-type Entry = { key: number; name: string; info?: ItemInfo; error?: string; thumb?: string; strokes?: Stroke[] };
+type Entry = {
+  key: number;
+  name: string;
+  info?: ItemInfo;
+  error?: string;
+  thumb?: string;
+  strokes?: Stroke[];
+  /** How many strokes it had when last reported (so the same fix isn't offered twice). */
+  reported?: number;
+};
 
-type Notice = { text: string; kind: "info" | "error"; reveal?: string };
+type Notice = { text: string; kind: "info" | "error"; reveal?: string; action?: { label: string; run: () => void } };
 
 let nextKey = 1;
 
@@ -72,9 +82,10 @@ export default function App() {
   const [brush, setBrush] = useState(() => loadSaved("brush", 16));
   const [original, setOriginal] = useState<ImageData | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [dialog, setDialog] = useState<null | { kind: "settings" } | { kind: "batch"; input: string | null }>(
-    null,
-  );
+  const [dialog, setDialog] = useState<
+    null | { kind: "settings" } | { kind: "report" } | { kind: "batch"; input: string | null }
+  >(null);
+  const [keepTouchups, setKeepTouchups] = useState(() => loadSaved("keepTouchups", false));
   const [dropping, setDropping] = useState(false);
 
   useEffect(() => save("settings", settings), [settings]);
@@ -83,6 +94,7 @@ export default function App() {
   useEffect(() => save("customColor", customColor), [customColor]);
   useEffect(() => save("format", format), [format]);
   useEffect(() => save("brush", brush), [brush]);
+  useEffect(() => save("keepTouchups", keepTouchups), [keepTouchups]);
 
   // Load the model on the saved processor at start-up.
   useEffect(() => {
@@ -150,6 +162,19 @@ export default function App() {
       try {
         const info = await run();
         setEntries((es) => es.map((e) => (e.key === key ? { ...e, info } : e)));
+        if (info.nearlyEmpty) {
+          setNotice({
+            text: `Almost nothing of ${name} was kept. If the logo is there, paint it back with Keep.`,
+            kind: "info",
+            action: {
+              label: "Report a bad result",
+              run: () => {
+                setSelected(key);
+                setDialog({ kind: "report" });
+              },
+            },
+          });
+        }
       } catch (err) {
         setEntries((es) => es.map((e) => (e.key === key ? { ...e, error: String(err) } : e)));
       }
@@ -269,6 +294,18 @@ export default function App() {
     [entries, selected],
   );
 
+  // Bad-result reports: kept on this computer for training the next model (ml/scripts/import_reports.py).
+  const report = useCallback(
+    async (reason: string | null, note: string): Promise<string | null> => {
+      if (!current?.info) return null;
+      const r = await reportResult(current.info.id, settings, reason, note);
+      const n = current.strokes?.length ?? 0;
+      setEntries((es) => es.map((e) => (e.key === current.key ? { ...e, reported: n } : e)));
+      return `${r.updated ? "Report updated" : "Report saved"}, ${r.count} on this computer`;
+    },
+    [current, settings],
+  );
+
   const saveCurrent = useCallback(async () => {
     if (!current?.info) return;
     const ext = format === "webp" || format === "svg" ? format : "png";
@@ -280,11 +317,24 @@ export default function App() {
     if (!path) return;
     try {
       await exportImage(current.info.id, settings, path);
-      setNotice({ text: `Saved ${path.split(/[\\/]/).pop()}`, kind: "info", reveal: path });
+      const saved = `Saved ${path.split(/[\\/]/).pop()}`;
+      const n = current.strokes?.length ?? 0;
+      if (n === 0 || current.reported === n) {
+        setNotice({ text: saved, kind: "info", reveal: path });
+      } else if (keepTouchups) {
+        await report(null, "");
+        setNotice({ text: `${saved}. Touch-ups kept for training.`, kind: "info", reveal: path });
+      } else {
+        const keep = () =>
+          report(null, "")
+            .then((text) => text && setNotice({ text, kind: "info" }))
+            .catch((e) => setNotice({ text: String(e), kind: "error" }));
+        setNotice({ text: saved, kind: "info", reveal: path, action: { label: "Keep the fix for training", run: keep } });
+      }
     } catch (e) {
       setNotice({ text: String(e), kind: "error" });
     }
-  }, [current, format, settings]);
+  }, [current, format, settings, keepTouchups, report]);
 
   // Keyboard: Ctrl+O open, Ctrl+S save, Delete closes the selected image, ↑/↓ move through the list.
   useEffect(() => {
@@ -428,6 +478,7 @@ export default function App() {
         onFormat={setFormat}
         onSave={saveCurrent}
         canSave={!!current?.info}
+        onReport={() => setDialog({ kind: "report" })}
       />
 
       <footer className="statusbar">
@@ -445,6 +496,11 @@ export default function App() {
         {notice && (
           <span className={`cell notice ${notice.kind}`} role="status">
             {notice.text}
+            {notice.action && (
+              <button className="link" onClick={notice.action.run}>
+                {notice.action.label}
+              </button>
+            )}
             {notice.reveal && (
               <button className="link" onClick={() => revealItemInDir(notice.reveal!)}>
                 Show in folder
@@ -465,6 +521,20 @@ export default function App() {
           onProcessor={chooseProcessor}
           fast={fast}
           onFast={chooseFast}
+          keepTouchups={keepTouchups}
+          onKeepTouchups={setKeepTouchups}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === "report" && current?.info && (
+        <ReportDialog
+          name={current.name}
+          strokeCount={strokes?.length ?? 0}
+          onReport={async (reason, note) => {
+            const text = await report(reason, note);
+            if (text) setNotice({ text, kind: "info" });
+            setDialog(null);
+          }}
           onClose={() => setDialog(null)}
         />
       )}

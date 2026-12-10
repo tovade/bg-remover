@@ -789,6 +789,30 @@ canvas.layer.paint {
   color: var(--ink-soft);
 }
 
+/* Under the touch-up controls. */
+.report-link {
+  display: block;
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.modal textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.modal .fine.tip {
+  padding: 8px 10px;
+  background: color-mix(in srgb, var(--cyan) 10%, transparent);
+  border-radius: 4px;
+}
+
 .modal > p.fine:last-child {
   margin-bottom: 16px;
 }

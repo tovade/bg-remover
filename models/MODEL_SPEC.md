@@ -14,25 +14,26 @@ uv run python scripts/export_onnx.py --run runs/train/<run> --version <x.y.z>
 
 ## Files
 
-| File | Precision | For | Size (v0.1.0) |
+| File | Precision | For | Size (v0.2.0) |
 |---|---|---|---|
-| `logo_matting.onnx` | fp32 | reference; CPU fallback | 59 MB |
+| `logo_matting.onnx` | fp32 | reference; CPU | 59 MB |
 | `logo_matting_fp16.onnx` | fp16 inside, fp32 in/out | GPU (DirectML) | 30 MB |
-| `logo_matting_int8.onnx` | int8 (static, QDQ) inside, fp32 in/out | CPU | 16 MB |
+| `logo_matting_int8.onnx` | int8 (static, QDQ) inside, fp32 in/out | not shipped since v0.2.0 | 16 MB |
 
 All three take the same input and give the same output (types included), so the app can choose a file
-without changing anything else. **The app ships fp16 and int8:** fp16 on DirectML, int8 when it falls back
-to the CPU (the fastest file for each, same quality; numbers in `docs/RESULTS.md`). fp32 stays the
-reference for the golden tests. `LOGO_MODEL_PATH=<file.onnx>` makes the app use one file everywhere.
+without changing anything else. **The app ships fp16 and fp32:** fp16 on DirectML (same quality as fp32), fp32
+on the CPU. int8 was the CPU file up to v0.1.0; v0.2.0's int8 loses 0.9 MAE on bg_inside, so the CPU
+now runs the reference itself (~60% slower than int8 at 1024 px; numbers in `docs/RESULTS.md`). `LOGO_MODEL_PATH=<file.onnx>` makes the app use one file everywhere.
 
 ### Metadata (ONNX `metadata_props`)
 
 | Key | Example | Use |
 |---|---|---|
-| `model_version` | `0.1.0` | show in the app's About box, log it |
+| `model_version` | `0.2.0` | show in the app's About box, log it |
 | `contract` | `logo-matting/1` | **refuse to run** a model with a different contract |
 | `precision` | `fp32` / `fp16` / `int8` | |
 | `max_side` | `1024` | long side the network runs at (see pre-processing) |
+| `min_side` | `512` | shorter sides are padded up to it (see pre-processing) |
 | `source_run`, `train_step`, `encoder`, `params`, `git`, `exported` | | where it came from |
 
 ## Input
@@ -57,6 +58,11 @@ reference for the golden tests. `LOGO_MODEL_PATH=<file.onnx>` makes the app use 
    using an **area / box filter** (`cv2.INTER_AREA`, `fast_image_resize` box, or similar). Otherwise leave
    it as is: never scale up.
 3. Convert to float32 / 255, HWC → CHW, add the batch dimension.
+4. If a side is under `min_side` (512): pad it up to 512, **centred** (top = ⌊(512 − H)/2⌋, the rest at
+   the bottom; the same for left/right), repeating the edge pixels. Run the model, then crop the
+   padding off the output. The model is trained on 512² canvases: without this it can drop small,
+   tightly cropped logos whole (`docs/RESULTS.md`, "Small images"). Reference:
+   `centre_pad` in `ml/src/logo_matting/onnx_infer.py`; `evaluate.py --min-side 0` turns it off.
 
 ## Output
 
@@ -98,6 +104,6 @@ Tolerances (absolute, values in [0, 1]; also in `golden.json`):
 | no resize, fp32 | 0.01 | 0.001 |
 | `resized` | 0.25 | 0.01 (resize implementations differ slightly) |
 
-The fp16 and int8 files are not expected to match these tolerances: compare them with the quality
+The fp16 (and int8) files are not expected to match these tolerances: compare them with the quality
 numbers in `docs/RESULTS.md` instead. `cargo run --release --example bench` (in `app/src-tauri`) runs
 every file against the goldens and times it on DirectML and the CPU.

@@ -35,9 +35,9 @@ processor. It saves PNG, lossless WebP or traced SVG, and comes with a command-l
 | OS | **Windows 10 or 11, 64-bit** | The only supported platform: GPU inference uses DirectML and the bundle config ships `DirectML.dll` |
 | WebView | Microsoft Edge WebView2 Runtime | Built into Windows 11; the installer fetches it on Windows 10 if missing |
 | GPU | Optional: any DirectX 12 GPU (NVIDIA, AMD, Intel) | Without one the app falls back to the CPU automatically |
-| CPU | Any x64 CPU | The CPU path (int8 model) is only ~1.6× slower than the GPU on the test machine |
+| CPU | Any x64 CPU | The CPU path (fp32 model) is ~2.8× slower than the GPU on the test machine (333 vs 121 ms per 1024 px logo) |
 | RAM | ~4 GB free | Idle ~100 MB; inference runs at ≤ 1024 px on the long side |
-| VRAM | ~0.5 GB | ~0.9 GB with "Faster on the graphics card" enabled |
+| VRAM | ~0.9 GB | Up to ~2 GB with "Faster on the graphics card" (6 input sizes cached); shared RAM on integrated graphics |
 | Disk | ~150 MB | Installer is ~60 MB (app, CLI, both models, DirectML.dll) |
 
 Reference speed (RTX 5070 Laptop, 1024² logo): ~95 ms per logo on the GPU by default, ~15 ms with
@@ -72,7 +72,7 @@ Reference speed (RTX 5070 Laptop, 1024² logo): ~95 ms per logo on the GPU by de
 ```powershell
 git clone <this repo> bg-remover
 cd bg-remover
-# put logo_matting_fp16.onnx and logo_matting_int8.onnx (and optionally logo_matting.onnx) in models\
+# put logo_matting_fp16.onnx and logo_matting.onnx in models\
 cd app
 npm install
 npm run tauri dev
@@ -89,7 +89,7 @@ few minutes. Later starts are fast, and the UI hot-reloads when you edit `app/sr
 | Release / installed | `models/` next to the installed exe (the installer puts them there) |
 | Any | `LOGO_MODEL_PATH=<file.onnx>` overrides both and uses that one file on GPU and CPU |
 
-The GPU uses `logo_matting_fp16.onnx`, the CPU uses `logo_matting_int8.onnx`; if one is missing the
+The GPU uses `logo_matting_fp16.onnx`, the CPU uses `logo_matting.onnx` (fp32); if one is missing the
 other is used for both.
 
 ```powershell
@@ -117,7 +117,7 @@ Output:
 | App / CLI without installing | `app/src-tauri/target/release/logo-bg-remover.exe`, `logo-bg-cli.exe` |
 
 The installer contains the app, `logo-bg-cli.exe`, `models/logo_matting_fp16.onnx`,
-`models/logo_matting_int8.onnx` and `DirectML.dll`.
+`models/logo_matting.onnx`, `models/golden/` (for `logo-bg-cli benchmark`) and `DirectML.dll`.
 
 **Low on RAM?** Limit parallel compile jobs before building:
 
@@ -136,15 +136,62 @@ cargo run --bin logo-bg-cli -- C:\logos --out C:\logos\cut --format webp
 ```
 
 A debug build (as above) reads the repo's `models/`. A release build (`--release`) looks for
-`models\` next to the exe, which `target\release\` doesn't have, so point it at a file:
+`models\` next to the exe, which `target\release\` doesn't have, so point it at the folder
+(`LOGO_MODELS_DIR`) or at one file (`LOGO_MODEL_PATH`, used on GPU and CPU):
 
 ```powershell
-$env:LOGO_MODEL_PATH = "$PWD\..\..\models\logo_matting_int8.onnx"; cargo run --release --bin logo-bg-cli -- C:\logos --cpu
+$env:LOGO_MODELS_DIR = "$PWD\..\..\models"; cargo run --release --bin logo-bg-cli -- C:\logos
 ```
 
 Useful flags: `--format png|webp|svg`, `--trim`, `--padding <px>`, `--cpu`, `--gpu <name>`,
 `--list-gpus`, `--fast`. Without `--out`, each result is saved next to its image as
 `<name>-transparent.<format>`.
+
+### Hardware benchmark
+
+`logo-bg-cli benchmark` times every graphics card (normal and "Faster on the graphics card") and the
+CPU at 256, 512 and 1024 px. It checks each device's output against the golden images and saves
+`benchmark-<cpu>-<gpu>-<date>.json` in `%LOCALAPPDATA%\com.logobgremover.app\benchmarks` (the app's
+local data folder; it prints the full path at the end). It needs nothing but the installed app, so it
+can run on other people's PCs (the per-user installer puts the CLI in `%LOCALAPPDATA%\Logo BG Remover`):
+
+```powershell
+& "$env:LOCALAPPDATA\Logo BG Remover\logo-bg-cli.exe" benchmark
+```
+
+To fetch the report afterwards:
+
+```powershell
+explorer "$env:LOCALAPPDATA\com.logobgremover.app\benchmarks"
+```
+
+Plug the laptop in and close heavy programs first. Options: `--quick` (1024 px only, about a minute),
+`--device <n>|cpu`, `--rounds <n>`, `--out <folder>`. The report records the Windows version, CPU,
+RAM, graphics cards and drivers, and the power status, but no user name, PC name or files. Put the
+reports in `docs/benchmarks/`, then `ml/scripts/hardware_table.py --update` writes the hardware table
+in [docs/RESULTS.md](docs/RESULTS.md).
+
+## Reporting bad results
+
+When the model gets a logo wrong, fix it with the touch-up brush (Keep / Remove), then click
+**Report a bad result…** under it. The report is saved **on this computer only**, in
+`%APPDATA%\com.logobgremover.app\reports\`: the image, the model's result, your corrected
+transparency, where you painted, and which model and settings made it. Nothing is uploaded.
+Settings → **Keep my touch-ups for training** saves one automatically whenever you save a
+touched-up image (otherwise the app offers it after saving). Settings shows how many there are.
+
+To use them (from `ml/`), import, then retrain or score as usual:
+
+```powershell
+uv run python scripts/import_reports.py
+uv run python scripts/evaluate.py --method runs/train/<run> --set data/eval/reports
+```
+
+A stable 25% of the reports becomes a test set of real failures (`data/eval/reports/`), never
+trained on. The rest (`data/reports/train/`) is mixed into training (10% of items, the painted
+pixels weighted 5×). Reports without a correction aren't imported: they have no right answer.
+Someone else's reports: have them zip their reports folder, unzip it anywhere, and pass
+`--reports <folder>`.
 
 ## Tests
 
@@ -206,7 +253,7 @@ Only needed if you don't have the `.onnx` files or want to retrain. Commands run
 4. **Export to ONNX** (writes fp32, fp16 and int8 files, `manifest.json` and goldens to `../models`):
 
    ```powershell
-   uv run python scripts/export_onnx.py --run runs/train/regnety016_unet --version 0.1.0
+   uv run python scripts/export_onnx.py --run runs/train/regnety016_unet_3k_hard_60k --version 0.2.0
    ```
 
 5. **Evaluate** (optional):
@@ -226,7 +273,7 @@ Only needed if you don't have the `.onnx` files or want to retrain. Commands run
 - **App starts but cannot process images**: the model files are missing from `models/` (dev) or next
   to the exe (release), or `LOGO_MODEL_PATH` points to a file that doesn't exist.
 - **`tauri build` fails on a missing `DirectML.dll` or `.onnx` resource**: run `npm run bundle`
-  instead, and make sure `models/logo_matting_fp16.onnx` and `models/logo_matting_int8.onnx` exist.
+  instead, and make sure `models/logo_matting_fp16.onnx` and `models/logo_matting.onnx` exist.
 - **Linker errors (`link.exe` not found)**: install the Visual Studio Build Tools C++ workload and
   use the MSVC Rust toolchain (`rustup default stable-x86_64-pc-windows-msvc`).
 - **Build runs out of memory / heavy swapping**: set `CARGO_BUILD_JOBS` to a lower number.

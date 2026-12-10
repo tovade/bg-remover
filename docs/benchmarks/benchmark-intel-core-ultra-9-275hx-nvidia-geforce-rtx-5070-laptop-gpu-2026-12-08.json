@@ -1,0 +1,431 @@
+{
+  "format": 1,
+  "app_version": "0.1.0",
+  "created_utc": "2026-12-08T10:24:13Z",
+  "pc": {
+    "windows": {
+      "name": "Windows 11 Pro",
+      "release": "26H2",
+      "build": "26300.9974"
+    },
+    "cpu": {
+      "name": "Intel(R) Core(TM) Ultra 9 275HX",
+      "cores": 24,
+      "threads": 24,
+      "performance_cores": 8,
+      "efficient_cores": 16
+    },
+    "ram_mb": 32189,
+    "power": "plugged_in",
+    "adapters": [
+      {
+        "index": 0,
+        "name": "Intel(R) Graphics",
+        "vendor_id": "0x8086",
+        "dedicated_mb": 128,
+        "shared_mb": 18347,
+        "driver": "32.0.101.6737",
+        "integrated": true,
+        "software": false,
+        "high_performance": false
+      },
+      {
+        "index": 1,
+        "name": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "vendor_id": "0x10de",
+        "dedicated_mb": 7891,
+        "shared_mb": 18347,
+        "driver": "32.0.16.1692",
+        "integrated": false,
+        "software": false,
+        "high_performance": true
+      },
+      {
+        "index": 2,
+        "name": "Microsoft Basic Render Driver",
+        "vendor_id": "0x1414",
+        "dedicated_mb": 0,
+        "shared_mb": 18347,
+        "driver": "10.0.26100.9818",
+        "integrated": null,
+        "software": true,
+        "high_performance": false
+      }
+    ]
+  },
+  "power_at_end": "plugged_in",
+  "settings": {
+    "sizes": [
+      256,
+      512,
+      1024
+    ],
+    "warmup_rounds": 2,
+    "rounds": 10
+  },
+  "runs": [
+    {
+      "adapter": 0,
+      "device": "Intel(R) Graphics",
+      "mode": "normal",
+      "outcome": "ok",
+      "error": null,
+      "note": null,
+      "model_version": "0.1.0",
+      "precision": "fp16",
+      "load_ms": 228.7031,
+      "first_image_ms": 1446.1353,
+      "times": [
+        {
+          "size": 256,
+          "median_ms": 68.7021,
+          "max_ms": 71.83409999999999,
+          "rounds": 10
+        },
+        {
+          "size": 512,
+          "median_ms": 67.61590000000001,
+          "max_ms": 69.1808,
+          "rounds": 10
+        },
+        {
+          "size": 1024,
+          "median_ms": 189.7281,
+          "max_ms": 191.9747,
+          "rounds": 10
+        }
+      ],
+      "peak_ram_mb": 1011,
+      "peak_gpu_mb": 725,
+      "golden": [
+        {
+          "name": "bg_inside",
+          "alpha_mean_abs": 0.00009916622,
+          "mask_iou": 0.9981089,
+          "passed": true
+        },
+        {
+          "name": "flat",
+          "alpha_mean_abs": 0.000057683643,
+          "mask_iou": 0.9997736,
+          "passed": true
+        },
+        {
+          "name": "gradient",
+          "alpha_mean_abs": 0.000021074451,
+          "mask_iou": 0.9992498,
+          "passed": true
+        },
+        {
+          "name": "low_contrast",
+          "alpha_mean_abs": 0.00019915997,
+          "mask_iou": 0.9987224,
+          "passed": true
+        },
+        {
+          "name": "textured",
+          "alpha_mean_abs": 0.00027873492,
+          "mask_iou": 0.9957817,
+          "passed": true
+        },
+        {
+          "name": "resized",
+          "alpha_mean_abs": 0.000071427035,
+          "mask_iou": 0.9993696,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "adapter": 0,
+      "device": "Intel(R) Graphics",
+      "mode": "fast",
+      "outcome": "ok",
+      "error": null,
+      "note": null,
+      "model_version": "0.1.0",
+      "precision": "fp16",
+      "load_ms": 236.1072,
+      "first_image_ms": 325.9692,
+      "times": [
+        {
+          "size": 256,
+          "median_ms": 42.9898,
+          "max_ms": 43.6723,
+          "rounds": 10
+        },
+        {
+          "size": 512,
+          "median_ms": 42.7881,
+          "max_ms": 43.393800000000006,
+          "rounds": 10
+        },
+        {
+          "size": 1024,
+          "median_ms": 164.3398,
+          "max_ms": 172.4946,
+          "rounds": 10
+        }
+      ],
+      "peak_ram_mb": 2448,
+      "peak_gpu_mb": 1954,
+      "golden": [
+        {
+          "name": "bg_inside",
+          "alpha_mean_abs": 0.00009916622,
+          "mask_iou": 0.9981089,
+          "passed": true
+        },
+        {
+          "name": "flat",
+          "alpha_mean_abs": 0.000057683643,
+          "mask_iou": 0.9997736,
+          "passed": true
+        },
+        {
+          "name": "gradient",
+          "alpha_mean_abs": 0.000021074451,
+          "mask_iou": 0.9992498,
+          "passed": true
+        },
+        {
+          "name": "low_contrast",
+          "alpha_mean_abs": 0.00019915997,
+          "mask_iou": 0.9987224,
+          "passed": true
+        },
+        {
+          "name": "textured",
+          "alpha_mean_abs": 0.00027873492,
+          "mask_iou": 0.9957817,
+          "passed": true
+        },
+        {
+          "name": "resized",
+          "alpha_mean_abs": 0.000071427035,
+          "mask_iou": 0.9993696,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "adapter": 1,
+      "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+      "mode": "normal",
+      "outcome": "ok",
+      "error": null,
+      "note": null,
+      "model_version": "0.1.0",
+      "precision": "fp16",
+      "load_ms": 552.2024,
+      "first_image_ms": 202.7522,
+      "times": [
+        {
+          "size": 256,
+          "median_ms": 93.225,
+          "max_ms": 107.8894,
+          "rounds": 10
+        },
+        {
+          "size": 512,
+          "median_ms": 99.3675,
+          "max_ms": 105.932,
+          "rounds": 10
+        },
+        {
+          "size": 1024,
+          "median_ms": 124.5061,
+          "max_ms": 134.30929999999998,
+          "rounds": 10
+        }
+      ],
+      "peak_ram_mb": 418,
+      "peak_gpu_mb": 876,
+      "golden": [
+        {
+          "name": "bg_inside",
+          "alpha_mean_abs": 0.00012694566,
+          "mask_iou": 0.99899065,
+          "passed": true
+        },
+        {
+          "name": "flat",
+          "alpha_mean_abs": 0.000036680874,
+          "mask_iou": 0.9997736,
+          "passed": true
+        },
+        {
+          "name": "gradient",
+          "alpha_mean_abs": 0.000013008383,
+          "mask_iou": 0.9992492,
+          "passed": true
+        },
+        {
+          "name": "low_contrast",
+          "alpha_mean_abs": 0.0002675218,
+          "mask_iou": 0.998461,
+          "passed": true
+        },
+        {
+          "name": "textured",
+          "alpha_mean_abs": 0.00010751376,
+          "mask_iou": 0.99815303,
+          "passed": true
+        },
+        {
+          "name": "resized",
+          "alpha_mean_abs": 0.000052010517,
+          "mask_iou": 0.9994792,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "adapter": 1,
+      "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+      "mode": "fast",
+      "outcome": "ok",
+      "error": null,
+      "note": null,
+      "model_version": "0.1.0",
+      "precision": "fp16",
+      "load_ms": 597.4158000000001,
+      "first_image_ms": 220.2042,
+      "times": [
+        {
+          "size": 256,
+          "median_ms": 12.9052,
+          "max_ms": 15.6037,
+          "rounds": 10
+        },
+        {
+          "size": 512,
+          "median_ms": 11.9461,
+          "max_ms": 12.5114,
+          "rounds": 10
+        },
+        {
+          "size": 1024,
+          "median_ms": 45.7809,
+          "max_ms": 50.5231,
+          "rounds": 10
+        }
+      ],
+      "peak_ram_mb": 680,
+      "peak_gpu_mb": 2104,
+      "golden": [
+        {
+          "name": "bg_inside",
+          "alpha_mean_abs": 0.00008239265,
+          "mask_iou": 0.99936914,
+          "passed": true
+        },
+        {
+          "name": "flat",
+          "alpha_mean_abs": 0.000036265774,
+          "mask_iou": 1.0,
+          "passed": true
+        },
+        {
+          "name": "gradient",
+          "alpha_mean_abs": 0.000013510212,
+          "mask_iou": 0.9992492,
+          "passed": true
+        },
+        {
+          "name": "low_contrast",
+          "alpha_mean_abs": 0.00025957113,
+          "mask_iou": 0.9986572,
+          "passed": true
+        },
+        {
+          "name": "textured",
+          "alpha_mean_abs": 0.00009661274,
+          "mask_iou": 0.99815303,
+          "passed": true
+        },
+        {
+          "name": "resized",
+          "alpha_mean_abs": 0.00005277782,
+          "mask_iou": 0.9994244,
+          "passed": true
+        }
+      ]
+    },
+    {
+      "adapter": null,
+      "device": "Intel(R) Core(TM) Ultra 9 275HX",
+      "mode": "normal",
+      "outcome": "ok",
+      "error": null,
+      "note": null,
+      "model_version": "0.1.0",
+      "precision": "int8",
+      "load_ms": 97.8906,
+      "first_image_ms": 137.6576,
+      "times": [
+        {
+          "size": 256,
+          "median_ms": 50.8524,
+          "max_ms": 51.9381,
+          "rounds": 10
+        },
+        {
+          "size": 512,
+          "median_ms": 49.459,
+          "max_ms": 51.5679,
+          "rounds": 10
+        },
+        {
+          "size": 1024,
+          "median_ms": 204.5283,
+          "max_ms": 212.2914,
+          "rounds": 10
+        }
+      ],
+      "peak_ram_mb": 778,
+      "peak_gpu_mb": null,
+      "golden": [
+        {
+          "name": "bg_inside",
+          "alpha_mean_abs": 0.0086121755,
+          "mask_iou": 0.9019675,
+          "passed": true
+        },
+        {
+          "name": "flat",
+          "alpha_mean_abs": 0.00069666014,
+          "mask_iou": 0.98725116,
+          "passed": true
+        },
+        {
+          "name": "gradient",
+          "alpha_mean_abs": 0.0005474049,
+          "mask_iou": 0.9501466,
+          "passed": true
+        },
+        {
+          "name": "low_contrast",
+          "alpha_mean_abs": 0.011573753,
+          "mask_iou": 0.89499164,
+          "passed": true
+        },
+        {
+          "name": "textured",
+          "alpha_mean_abs": 0.002095516,
+          "mask_iou": 0.9647996,
+          "passed": true
+        },
+        {
+          "name": "resized",
+          "alpha_mean_abs": 0.0013211343,
+          "mask_iou": 0.9896989,
+          "passed": true
+        }
+      ]
+    }
+  ],
+  "automatic": 2,
+  "fastest": 3,
+  "fastest_default": 2
+}

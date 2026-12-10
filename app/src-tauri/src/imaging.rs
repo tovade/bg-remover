@@ -186,11 +186,42 @@ pub fn pad_replicate(src: &Planar, height: usize, width: usize) -> Planar {
 
 /// The top-left `height` × `width` of `src`.
 pub fn crop(src: &Planar, height: usize, width: usize) -> Planar {
+    crop_at(src, 0, 0, height, width)
+}
+
+/// The `height` × `width` of `src` starting at row `top`, column `left`.
+pub fn crop_at(src: &Planar, top: usize, left: usize, height: usize, width: usize) -> Planar {
+    assert!(top + height <= src.height && left + width <= src.width);
     let mut out = Planar::new(src.channels, height, width);
     for c in 0..src.channels {
         for y in 0..height {
-            let from = (c * src.height + y) * src.width;
+            let from = (c * src.height + top + y) * src.width + left;
             out.data[(c * height + y) * width..][..width].copy_from_slice(&src.data[from..from + width]);
+        }
+    }
+    out
+}
+
+/// Padding `(top, bottom, left, right)` that grows an `height` × `width` network input to at least
+/// `min_side` on each side, centred. Matches `centre_pad` in `ml/src/logo_matting/onnx_infer.py`.
+pub fn centre_pad(height: usize, width: usize, min_side: usize) -> (usize, usize, usize, usize) {
+    let (py, px) = (min_side.saturating_sub(height), min_side.saturating_sub(width));
+    (py / 2, py - py / 2, px / 2, px - px / 2)
+}
+
+/// `src` with `top`/`bottom` rows and `left`/`right` columns added, repeating the edge pixels.
+pub fn pad_around(src: &Planar, top: usize, bottom: usize, left: usize, right: usize) -> Planar {
+    let (height, width) = (src.height + top + bottom, src.width + left + right);
+    let mut out = Planar::new(src.channels, height, width);
+    for c in 0..src.channels {
+        let plane = src.plane(c);
+        for y in 0..height {
+            let sy = y.saturating_sub(top).min(src.height - 1);
+            let row = &plane[sy * src.width..][..src.width];
+            let dst = &mut out.data[(c * height + y) * width..][..width];
+            dst[..left].fill(row[0]);
+            dst[left..left + src.width].copy_from_slice(row);
+            dst[left + src.width..].fill(row[src.width - 1]);
         }
     }
     out
@@ -247,5 +278,15 @@ mod tests {
         // Channel 0: rows [0 1 2], [3 4 5]; the last row and column repeat.
         assert_eq!(&big.data[..20], &[0., 1., 2., 2., 2., 3., 4., 5., 5., 5., 3., 4., 5., 5., 5., 3., 4., 5., 5., 5.]);
         assert_eq!(crop(&big, 2, 3).data, src.data);
+    }
+    #[test]
+    fn centred_padding_matches_python_and_round_trips() {
+        assert_eq!(centre_pad(96, 260, 512), (208, 208, 126, 126));
+        assert_eq!(centre_pad(101, 512, 512), (205, 206, 0, 0));
+        assert_eq!(centre_pad(600, 700, 512), (0, 0, 0, 0));
+        let src = Planar { channels: 1, height: 2, width: 2, data: vec![1., 2., 3., 4.] };
+        let big = pad_around(&src, 1, 0, 1, 1);
+        assert_eq!(big.data, vec![1., 1., 2., 2., 1., 1., 2., 2., 3., 3., 4., 4.]);
+        assert_eq!(crop_at(&big, 1, 1, 2, 2).data, src.data);
     }
 }

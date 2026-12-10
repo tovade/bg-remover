@@ -39,7 +39,13 @@ DEFAULTS = {
     "name": None,
     "model": {},
     "data": {"size": 512, "real_ratio": 0.6, "logo_dirs": list(DEFAULT_LOGO_DIRS),
-             "bg_dirs": list(DEFAULT_BG_DIRS), "font_dirs": list(DEFAULT_FONT_DIRS)},
+             "bg_dirs": list(DEFAULT_BG_DIRS), "font_dirs": list(DEFAULT_FONT_DIRS),
+             # Bad-result reports from the app, imported by scripts/import_reports.py (skipped if empty).
+             "report_dir": "data/reports/train", "report_ratio": 0.1, "painted_weight": 4.0,
+             # Small, tightly cropped images padded to 512 like inference pads them (dataset.pad_to).
+             "small_ratio": 0.0,
+             # Hard cases mined by scripts/mine_hard.py: the worst hard_top of (logo, category) pairs.
+             "hard_list": None, "hard_ratio": 0.0, "hard_top": 0.25},
     "train": {"steps": 40_000, "batch_size": 8, "lr": 4e-4, "weight_decay": 1e-4, "warmup": 1000,
               "ema": 0.999, "grad_clip": 1.0, "workers": 8, "val_every": 2000, "val_items": 128,
               "log_every": 50, "seed": 0},
@@ -179,8 +185,17 @@ def main() -> None:
     common = {"size": dc["size"], "bg_dirs": dc["bg_dirs"], "font_dirs": dc["font_dirs"],
               "real_ratio": dc["real_ratio"]}
     train_ds = LogoMattingDataset(dc["logo_dirs"], split="train", length=(tc["steps"] - start) * tc["batch_size"],
+                                  report_dir=dc["report_dir"], report_ratio=dc["report_ratio"],
+                                  painted_weight=dc["painted_weight"], small_ratio=dc["small_ratio"],
+                                  hard_list=dc["hard_list"], hard_ratio=dc["hard_ratio"], hard_top=dc["hard_top"],
                                   **common)
-    print(f"Data: {len(train_ds.logos)} training logos, {len(train_ds.bg_images)} photos, {len(train_ds.fonts)} fonts")
+    if train_ds.hard:
+        print(f"Hard cases: {len(train_ds.hard)} (logo, category) pairs from {dc['hard_list']}, "
+              f"{dc['hard_ratio']:.0%} of items")
+    n_reports = len(train_ds.reports) if train_ds.reports is not None else 0
+    print(f"Data: {len(train_ds.logos)} training logos, {len(train_ds.bg_images)} photos, {len(train_ds.fonts)} fonts, "
+          f"{n_reports} reported images ({dc['report_ratio']:.0%} of items)" if n_reports else
+          f"Data: {len(train_ds.logos)} training logos, {len(train_ds.bg_images)} photos, {len(train_ds.fonts)} fonts")
     loader = DataLoader(train_ds, batch_size=tc["batch_size"], num_workers=tc["workers"], pin_memory=True,
                         persistent_workers=tc["workers"] > 0, prefetch_factor=4 if tc["workers"] else None,
                         drop_last=True)
@@ -203,10 +218,12 @@ def main() -> None:
         img = batch["image"].to(device, non_blocking=True).contiguous(memory_format=torch.channels_last)
         gt_a = batch["alpha"].to(device, non_blocking=True)
         gt_fg = batch["fg"].to(device, non_blocking=True)
+        pw = batch["weight"].to(device, non_blocking=True) if "weight" in batch else None
+        fg_valid = batch["fg_valid"].to(device, non_blocking=True) if "fg_valid" in batch else None
 
         with torch.autocast("cuda", dtype=torch.bfloat16):
             out = model(img)
-        loss, parts = matting_loss(out, gt_a, gt_fg, cfg["loss"])
+        loss, parts = matting_loss(out, gt_a, gt_fg, cfg["loss"], pixel_weight=pw, fg_valid=fg_valid)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), tc["grad_clip"])

@@ -7,6 +7,9 @@ import {
   countImages,
   listProcessors,
   processFolder,
+  REPORT_REASONS,
+  reportsInfo,
+  type ReportsInfo,
   type Adapter,
   type BatchProgress,
   type EngineStatus,
@@ -30,14 +33,19 @@ type SettingsProps = {
   onProcessor: (p: Processor) => void;
   fast: boolean;
   onFast: (on: boolean) => void;
+  keepTouchups: boolean;
+  onKeepTouchups: (on: boolean) => void;
   onClose: () => void;
 };
 
 /** Settings → which processor runs the model. */
-export function SettingsDialog({ status, processor, switching, onProcessor, fast, onFast, onClose }: SettingsProps) {
+export function SettingsDialog(props: SettingsProps) {
+  const { status, processor, switching, onProcessor, fast, onFast, onClose } = props;
   const [adapters, setAdapters] = useState<Adapter[]>([]);
+  const [reports, setReports] = useState<ReportsInfo | null>(null);
   useEffect(() => {
     listProcessors().then(setAdapters).catch(() => setAdapters([]));
+    reportsInfo().then(setReports).catch(() => setReports(null));
   }, []);
 
   const options: { p: Processor; label: string; detail: string }[] = [
@@ -107,6 +115,98 @@ export function SettingsDialog({ status, processor, switching, onProcessor, fast
           Model {status.modelVersion} ({status.precision}), {status.modelPath}
         </p>
       )}
+      <fieldset className="choices">
+        <legend>Bad results</legend>
+        <label className="choice">
+          <input
+            type="checkbox"
+            checked={props.keepTouchups}
+            onChange={(e) => props.onKeepTouchups(e.target.checked)}
+          />
+          <span>
+            Keep my touch-ups for training
+            <span className="hint">
+              When you save a touched-up image, the image and your fix are kept on this computer to train the next
+              model. Nothing is sent anywhere.
+            </span>
+          </span>
+        </label>
+      </fieldset>
+      {reports && (
+        <p className="fine">
+          {reports.count === 1 ? "1 report" : `${reports.count} reports`} on this computer.{" "}
+          <button className="link" onClick={() => revealItemInDir(reports.dir)}>
+            Show folder
+          </button>
+        </p>
+      )}
+    </Modal>
+  );
+}
+
+type ReportProps = {
+  name: string;
+  strokeCount: number;
+  onReport: (reason: string | null, note: string) => Promise<void>;
+  onClose: () => void;
+};
+
+/** Report a bad result: kept on this computer, to train and test the next model. */
+export function ReportDialog({ name, strokeCount, onReport, onClose }: ReportProps) {
+  const [reason, setReason] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onReport(reason, note);
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title="Report a bad result" onClose={onClose}>
+      <p className="fine">
+        Saves {name}, the model's result and your touch-ups on this computer, to train and test the next model.
+        Nothing is sent anywhere.
+      </p>
+      <fieldset className="choices" disabled={busy}>
+        <legend>What went wrong?</legend>
+        {REPORT_REASONS.map((r) => (
+          <label key={r.id} className="choice">
+            <input type="radio" name="reason" checked={reason === r.id} onChange={() => setReason(r.id)} />
+            <span>
+              {r.label}
+              {"detail" in r && <span className="hint">{r.detail}</span>}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <label className="control">
+        <span className="control-head">
+          <span>Note (optional)</span>
+        </span>
+        <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
+      </label>
+      <p className={strokeCount > 0 ? "fine" : "fine tip"}>
+        {strokeCount > 0
+          ? `Includes your ${strokeCount === 1 ? "touch-up stroke" : `${strokeCount} touch-up strokes`}: they show the model what it should have done.`
+          : "Tip: paint the fix with Keep or Remove first. Then the report shows the model what it should have done, and can be used for training, not just testing."}
+      </p>
+      {error && <p className="error">{error}</p>}
+      <footer>
+        <button onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+        <button className="primary" onClick={submit} disabled={busy}>
+          Save report
+        </button>
+      </footer>
     </Modal>
   );
 }
@@ -160,7 +260,7 @@ export function BatchDialog({ initialInput, settings, format, onClose }: BatchPr
     setError(null);
     try {
       const total = await processFolder(input, output, settings, format);
-      setProgress({ done: 0, total, current: "", failed: [], finished: total === 0, cancelled: false, output });
+      setProgress({ done: 0, total, current: "", failed: [], nearlyEmpty: [], finished: total === 0, cancelled: false, output });
     } catch (e) {
       setError(String(e));
     }
@@ -204,6 +304,21 @@ export function BatchDialog({ initialInput, settings, format, onClose }: BatchPr
                 : `Done: ${progress.done - progress.failed.length} of ${progress.total} saved.`
               : `${progress.done} of ${progress.total}: ${progress.current}`}
           </p>
+          {progress.nearlyEmpty.length > 0 && (
+            <details>
+              <summary>
+                {progress.nearlyEmpty.length === 1
+                  ? "1 came out almost empty"
+                  : `${progress.nearlyEmpty.length} came out almost empty`}
+                : check {progress.nearlyEmpty.length === 1 ? "it" : "them"}
+              </summary>
+              <ul>
+                {progress.nearlyEmpty.map((f) => (
+                  <li key={f}>{f}</li>
+                ))}
+              </ul>
+            </details>
+          )}
           {progress.failed.length > 0 && (
             <details>
               <summary>{progress.failed.length} could not be processed</summary>

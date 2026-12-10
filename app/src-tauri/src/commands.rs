@@ -9,13 +9,14 @@ use std::time::Instant;
 use image::RgbaImage;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::gpu::{self, Adapter};
 use crate::imaging;
 use crate::inference::{Engine, EngineStatus, Processor};
 use crate::export::{cut_out, extension, images_in, save};
 use crate::postprocess::{Cutout, Settings, render};
+use crate::reports::{self, ModelInfo, Report};
 use crate::touchup::Stroke;
 use crate::vector;
 
@@ -23,6 +24,8 @@ use crate::vector;
 const PREVIEW_SIDE: u32 = 1600;
 
 struct Item {
+    /// The file name it was opened from.
+    name: String,
     full: Cutout,
     /// A smaller copy for previews, if the image is bigger than `PREVIEW_SIDE`.
     preview: Option<Cutout>,
@@ -109,14 +112,23 @@ pub struct ItemInfo {
     height: u32,
     /// Time for decoding + model + upscaling.
     ms: u64,
+    /// The model kept almost nothing: likely a wrong result, the UI says so.
+    nearly_empty: bool,
 }
 
 fn add(state: &AppState, img: image::DynamicImage, name: String, t0: Instant) -> Result<ItemInfo, String> {
     let full = cut_out(&state.engine, &img)?;
     let preview = full.downscaled(PREVIEW_SIDE);
-    let info = ItemInfo { id: 0, name, width: full.width(), height: full.height(), ms: t0.elapsed().as_millis() as u64 };
+    let info = ItemInfo {
+        id: 0,
+        name: name.clone(),
+        width: full.width(),
+        height: full.height(),
+        ms: t0.elapsed().as_millis() as u64,
+        nearly_empty: full.nearly_empty(),
+    };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    state.items.lock().unwrap().insert(id, Arc::new(Item { full, preview, edits: Mutex::new(Vec::new()) }));
+    state.items.lock().unwrap().insert(id, Arc::new(Item { name, full, preview, edits: Mutex::new(Vec::new()) }));
     Ok(ItemInfo { id, ..info })
 }
 
@@ -218,6 +230,8 @@ struct BatchProgress {
     total: usize,
     current: String,
     failed: Vec<String>,
+    /// Saved, but the model kept almost nothing: worth a look.
+    nearly_empty: Vec<String>,
     finished: bool,
     cancelled: bool,
     output: String,
@@ -251,7 +265,7 @@ pub fn process_folder(
     let ext = extension(&format).unwrap_or("png");
     std::thread::spawn(move || {
         let out_dir = PathBuf::from(&output);
-        let mut p = BatchProgress { done: 0, total, current: String::new(), failed: vec![], finished: false, cancelled: false, output };
+        let mut p = BatchProgress { done: 0, total, current: String::new(), failed: vec![], nearly_empty: vec![], finished: false, cancelled: false, output };
         if let Err(e) = std::fs::create_dir_all(&out_dir) {
             p.failed.push(format!("{}: {e}", out_dir.display()));
             finish(&app, &mut p, &running);
@@ -268,10 +282,13 @@ pub fn process_folder(
             let result = imaging::load(file).and_then(|img| {
                 let cut = cut_out(&engine, &img)?;
                 let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-                save(&render(&cut, &settings, 1.0, &[]), &out_dir.join(format!("{stem}.{ext}")), &settings)
+                save(&render(&cut, &settings, 1.0, &[]), &out_dir.join(format!("{stem}.{ext}")), &settings)?;
+                Ok(cut.nearly_empty())
             });
-            if let Err(e) = result {
-                p.failed.push(format!("{name}: {e}"));
+            match result {
+                Ok(true) => p.nearly_empty.push(name),
+                Ok(false) => {}
+                Err(e) => p.failed.push(format!("{name}: {e}")),
             }
             p.done += 1;
         }
@@ -296,6 +313,58 @@ pub fn cancel_batch(state: AppStateRef<'_>) {
 #[tauri::command]
 pub fn count_images(dir: String) -> Result<usize, String> {
     Ok(images_in(Path::new(&dir))?.len())
+}
+
+fn reports_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("reports");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportsInfo {
+    /// Where reports are kept.
+    dir: String,
+    count: usize,
+    /// The report just saved, and whether it replaced an earlier one of the same image.
+    saved: Option<String>,
+    updated: bool,
+}
+
+/// Saves the image, the model's result and the user's corrections as a bad-result report.
+#[tauri::command]
+pub async fn report_result(
+    app: AppHandle,
+    state: AppStateRef<'_>,
+    id: u32,
+    settings: Settings,
+    reason: Option<String>,
+    note: String,
+) -> Result<ReportsInfo, String> {
+    let item = state.item(id)?;
+    let engine = Arc::clone(&state.engine);
+    let root = reports_dir(&app)?;
+    blocking(move || {
+        let s = engine.status();
+        let model = ModelInfo { version: s.model_version, precision: s.precision, device: s.device, fast: s.fast };
+        let report = Report { name: &item.name, reason: reason.as_deref(), note: &note, settings: &settings, model: &model };
+        let saved = reports::save(&root, &item.full, &item.edits(), &report)?;
+        Ok(ReportsInfo {
+            dir: root.display().to_string(),
+            count: reports::count(&root),
+            saved: Some(saved.dir.display().to_string()),
+            updated: saved.updated,
+        })
+    })
+    .await
+}
+
+/// Where reports are kept, and how many there are.
+#[tauri::command]
+pub fn reports_info(app: AppHandle) -> Result<ReportsInfo, String> {
+    let root = reports_dir(&app)?;
+    Ok(ReportsInfo { dir: root.display().to_string(), count: reports::count(&root), saved: None, updated: false })
 }
 
 /// Whether a dropped path is a folder (offered for batch processing) rather than an image.

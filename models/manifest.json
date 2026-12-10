@@ -1,41 +1,42 @@
 {
- "model_version": "0.1.0",
+ "model_version": "0.2.0",
  "contract": "logo-matting/1",
- "source_run": "regnety016_unet",
- "train_step": 40000,
+ "source_run": "regnety016_unet_3k_hard_60k",
+ "train_step": 60000,
  "encoder": "tu-regnety_016",
  "params": 14512218,
- "git": "e022c96+dirty",
- "exported": "2026-12-07T10:37:57Z",
+ "git": "d39ff3e+dirty",
+ "exported": "2026-12-09T08:10:27Z",
  "max_side": 1024,
+ "min_side": 512,
  "files": {
   "fp32": {
    "file": "logo_matting.onnx",
-   "bytes": 59360411,
-   "sha256": "2b239bd614eed7948bf21b03a89d09566b525f03ee17a09a39bfad8bedad5237"
+   "bytes": 59360440,
+   "sha256": "398a2d33897f89905db8ee0a2bae70fdf4fe6bd76826d17eaa744a1b8734deee"
   },
   "fp16": {
    "file": "logo_matting_fp16.onnx",
-   "bytes": 30391411,
-   "sha256": "07cf4f747d1bc1bf697c3a135b6cd5ec82871b8aab059fd008ab1b6b30749b71"
+   "bytes": 30391440,
+   "sha256": "7f69f42e6d866dd15685fe3d320eb7e04a03e7b969cb2f049067d423013a1e50"
   },
   "int8": {
    "file": "logo_matting_int8.onnx",
-   "bytes": 16405136,
-   "sha256": "2dbf657646fc3a86a1299c32fb77a88a7e023018151e054f3b1babc7d85ee305"
+   "bytes": 16405168,
+   "sha256": "4cc7ebd84b5bd4e52fc694862e1efd5e89c55772840fc0fb76a254ddf632fe77"
   }
  },
  "parity_fp32_vs_pytorch_max_abs": {
-  "512x512": 3.5762786865234375e-06,
-  "333x517": 3.6656856536865234e-06,
-  "64x1000": 3.516674041748047e-06,
-  "1024x768": 4.76837158203125e-06,
-  "37x41": 2.384185791015625e-06
+  "512x512": 5.5730342864990234e-06,
+  "333x517": 3.904104232788086e-06,
+  "64x1000": 2.652406692504883e-06,
+  "1024x768": 5.245208740234375e-06,
+  "37x41": 1.7583370208740234e-06
  },
  "quality": {
   "int8_vs_fp32": {
-   "alpha_mean_x1000": 1.6241331100463867,
-   "alpha_max": 0.9999082088470459
+   "alpha_mean_x1000": 2.191368341445923,
+   "alpha_max": 0.9999503493309021
   }
  }
 }
